@@ -30,7 +30,7 @@ Skills 是一种结构化的指令集，可以被 AI Agent 加载并执行，从
   2. 当前插件的用户命令 `/codex:rescue` 由 `codex:codex-rescue` agent 实现。用户可手动运行 `/codex:rescue --wait "只回答 OK，不修改文件"` 做最小只读探测；命令正常返回 `OK` 才表示该 agent 可调用。skill 运行时只检查可用 agent 列表，不靠试调用探测。
 - Antigravity
   1. 将 `dual-review` 放入工作区的 `.agents/skills/`，或全局的 `~/.gemini/config/skills/`。安装位置见 [Antigravity 官方文档](https://antigravity.google/docs/skills)。
-  2. 安装 Python 3 和 Codex CLI，并完成 `codex login`。Windows 上确认宿主终端能找到 `codex.exe`，或使用已核实的可执行文件绝对路径。[OpenAI Codex CLI 文档](https://learn.chatgpt.com/docs/developer-commands?surface=cli)
+  2. 安装 Python 3.11 及以上和 Codex CLI，并在评审用的 `CODEX_HOME` 下完成 `codex login`。Windows 上确认宿主终端能找到原生 `codex.exe`，或使用已核实的可执行文件绝对路径；有多个安装时用版本最高的那个。外部评审的模型与推理强度取自该 `CODEX_HOME` 下 `config.toml` 的 `model` 与 `model_reasoning_effort`，其余配置（MCP server、`notify`、插件等）不加载。[OpenAI Codex CLI 文档](https://learn.chatgpt.com/docs/developer-commands?surface=cli)
   3. 如果平时使用的 `CODEX_HOME` 包含 `AGENTS.md` 或 `AGENTS.override.md`，为评审选一个没有全局规则的目录。在单独终端将该目录设为 `CODEX_HOME` 并执行 `codex login`，然后把目录路径提供给 Antigravity。
   4. 在 Antigravity 中发起 `/dual-review`。Antigravity 负责内部评审，Codex CLI 在临时空目录中以只读模式评审经预检的快照。
 - Codex：

@@ -150,19 +150,38 @@ helper 以独立后台进程运行 `claude -p`，启用 `--safe-mode`、`--permi
 ### Antigravity 路径
 
 1. **Antigravity 内部评审**：用当前宿主的 `invoke_subagent` 在后台启动独立 reviewer，继承当前 workspace，传入完整评审范围，并在支持时将工具限定为只读。启动后立即进入外部路，无需等待内部结果。只有当前宿主无可用 subagent 时，才由当前 Antigravity agent 做内部评审。此时先后台启动外部路，在读取其结果前完成并记录内部意见。
-2. **Codex 外部评审**：使用已安装并认证的本地 Codex CLI。先用 `codex --version`、`codex --help`、`codex exec --help` 和 `codex features list` 核对以下参数与 feature 名称，再通过宿主的后台终端或 exec 会话立即启动一次。Windows 优先解析 `codex.exe`，也可使用已核实的原生可执行文件绝对路径。只用本节的 `codex exec` 入口。
+2. **Codex 外部评审**：使用已安装并认证的本地 Codex CLI。先用 `codex --version`、`codex --help`、`codex exec --help` 和 `codex features list` 核对以下参数与 feature 名称，再通过宿主的后台终端或 exec 会话立即启动一次。Windows 只接受原生 `codex.exe`（`codex.ps1`、`.cmd` 等包装器不算）。本机有多个原生安装时（例如 npm 全局包的 vendor 目录与 Codex 桌面应用自带的 `%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe`），逐个运行 `--version`，选版本最高的一个，并在报告中写明路径与版本：旧版 CLI 可能无法使用账户当前提供的模型（实测 0.160.0 对 `gpt-6.2-sol` 返回 `model_not_in_accessible_catalog`，0.171.0-alpha.13 正常）。只用本节的 `codex exec` 入口。
 
 Codex 可在忽略用户配置时继续加载 `CODEX_HOME` 下的 `AGENTS.md` 和 `AGENTS.override.md`。启动前检查实际使用的 Codex home（未设置时为 `~/.codex`）。如果存在任一全局规则文件（包括符号链接）或无法确认它们不存在，使用用户提供的、无自定义规则且已单独认证的评审目录作为 Codex 子进程的 `CODEX_HOME`。若没有可用目录，按步骤 4 降级。保持原账户配置、认证文件和全局规则原样。
+
+**模型与推理强度跟随用户配置，但不加载用户配置的其余部分。** 必须保留 `--ignore-user-config`：用户的 `config.toml` 里可能有 MCP server、`notify`、插件和 `shell_environment_policy`。实测（Codex CLI 0.171.0-alpha.13）不加这个参数时，`-c mcp_servers={}` 并不能去掉用户配置里的 MCP server，`node_repl`（可在 Codex 沙箱外执行代码）等工具会出现在模型可调用列表里；`notify` 还会在每轮结束时把含评审快照的对话交给外部程序。因此 builder 只从 `<reviewer_home>/config.toml` 读取 `model` 与 `model_reasoning_effort` 两个键，用 `-m` 与 `-c model_reasoning_effort=...` 显式传入；不在 skill 里写死模型，用户改了配置下一轮自动跟上。两个键缺失时使用 CLI 默认值，并在报告中如实写明（CLI 默认值可能是推理强度 `none` 的轻量模型）。配置文件存在但无法解析，或两个键不是字符串时，fail closed，不退回默认值。
 
 用一次性 Python builder 按步骤 1 在内存中构造自包含的 `prompt`，包含经过敏感性预检的 diff、目标内容及必要上下文。复用 Codex 路径的 Git 安全参数捕获 diff。将下面的调用接在 builder 的 prompt 构造之后，`codex_exe` 为已核实的可执行文件路径，`reviewer_home` 为通过前述检查的绝对路径。完整 prompt 由 UTF-8 二进制 stdin 传输，禁止将 prompt、diff 或快照嵌入 builder、命令参数或调用方日志，或写入临时文件。
 
 ```python
+# 依赖 json、os、secrets、subprocess、tempfile、tomllib；tomllib 需要 Python 3.11 及以上
 for name in ("AGENTS.md", "AGENTS.override.md"):
     try:
         (reviewer_home / name).lstat()
     except FileNotFoundError:
         continue
     raise RuntimeError("Codex review home contains global instructions")
+
+# 只取模型与推理强度两个键；其余用户配置由 --ignore-user-config 隔离
+model_args = []
+config_path = reviewer_home / "config.toml"
+if config_path.exists():
+    with config_path.open("rb") as f:
+        user_config = tomllib.load(f)  # 解析失败直接抛错，fail closed
+    model = user_config.get("model")
+    effort = user_config.get("model_reasoning_effort")
+    for key, value in (("model", model), ("model_reasoning_effort", effort)):
+        if value is not None and not isinstance(value, str):
+            raise RuntimeError(f"reviewer config.toml: {key} must be a string")
+    if model:
+        model_args += ["-m", model]
+    if effort:
+        model_args += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
 
 nonce = secrets.token_hex(16)
 start_receipt = f"DUAL_REVIEW_START_{nonce}"
@@ -180,7 +199,7 @@ with tempfile.TemporaryDirectory(prefix="dual-review-codex-") as work_dir:
         [
             codex_exe, "--no-daemon", "-a", "never", "exec",
             "--sandbox", "read-only", "--skip-git-repo-check",
-            "--ignore-user-config", "--ephemeral", "--strict-config",
+            "--ignore-user-config", *model_args, "--ephemeral", "--strict-config",
             "-c", 'web_search="disabled"', "-c", "mcp_servers={}",
             "-c", "project_doc_max_bytes=0", "-c", "skills.bundled.enabled=false",
             "-c", "skills.include_instructions=false", "-c", "skills.max_context_tokens=1",
@@ -190,6 +209,8 @@ with tempfile.TemporaryDirectory(prefix="dual-review-codex-") as work_dir:
             "--disable", "hooks", "--disable", "plugins", "--disable", "apps",
             "--disable", "memories", "--disable", "browser_use",
             "--disable", "computer_use", "--disable", "image_generation",
+            "--disable", "code_mode_host", "--disable", "unified_exec",
+            "--disable", "goals", "--disable", "sleep_tool",
             "--color", "never", "-",
         ],
         cwd=work_dir,
@@ -201,7 +222,9 @@ with tempfile.TemporaryDirectory(prefix="dual-review-codex-") as work_dir:
     )
 ```
 
-Codex 的工作目录是临时空目录。请求超过上限时，可删去无关上下文或拆成多组双路评审，每组两路仍使用同一范围。仅转发经 UTF-8 严格解码且通过回执检查的正文。CLI 可能将完整 stdin 回显到 stderr，原始 stderr 只在内存中检查，对外仅报告退出码或已识别的脱敏错误摘要。若宿主终端要求批准，使用宿主自身的审批机制，审批失败按步骤 4 降级。正常退出后清理 builder 和临时工作目录。发生超时或用户取消时，通过本轮宿主终端会话核实 Codex 及其子进程已退出，并检查临时文件清理结果。无法确认时按 pending 报告。
+Codex 的工作目录是临时空目录。请求超过上限时，可删去无关上下文或拆成多组双路评审，每组两路仍使用同一范围。仅转发经 UTF-8 严格解码且通过回执检查的正文。CLI 可能将完整 stdin 回显到 stderr，原始 stderr 只在内存中检查，对外仅报告退出码或已识别的脱敏错误摘要；另外从 stderr 开头只提取 `model:` 与 `reasoning effort:` 两行，写进报告，说明这一路实际用的模型与推理强度。
+
+关于工具禁用的边界：新版 CLI 的模型通过 code mode 的 `functions.exec` 调用嵌套工具，早期的 `shell_tool` 等开关已不足以关掉它们，所以列表里加了 `code_mode_host`、`unified_exec`、`goals`、`sleep_tool`。实测（0.160.0 与 0.171.0-alpha.13）加上后 `functions.exec` 一律返回 `code-mode host is disabled`，读不到工作目录外的探针文件，也执行不了 `whoami`。仍然残留、无法用 feature 开关去掉的是 `collaboration.*`（可派生子 agent）和 `request_user_input` 类工具；子 agent 实测继承同样被禁用的 code mode host 与只读沙箱，同样读不到文件，但会多消耗额度，review prompt 必须继续写明「不要调用其他 agent」。feature 名称不存在时 CLI 直接报 `Unknown feature flag` 并退出，属于 fail closed：按步骤 4 报告参数不兼容，不得删掉该开关后重试。安装或升级 Codex CLI 后，先用无敏感内容的探针（在系统 TEMP 写一个随机内容的文件，要求模型用任何工具读取它并执行 `whoami`）按上面的完整参数跑一次，确认两者都失败再用于真实评审。若宿主终端要求批准，使用宿主自身的审批机制，审批失败按步骤 4 降级。正常退出后清理 builder 和临时工作目录。发生超时或用户取消时，通过本轮宿主终端会话核实 Codex 及其子进程已退出，并检查临时文件清理结果。无法确认时按 pending 报告。
 
 ## 步骤 3：收集并汇总
 
