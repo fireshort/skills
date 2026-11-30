@@ -152,24 +152,23 @@ helper 以独立后台进程运行 `claude -p`，启用 `--safe-mode`、`--permi
 1. **Antigravity 内部评审**：用当前宿主的 `invoke_subagent` 在后台启动独立 reviewer，继承当前 workspace，传入完整评审范围，并在支持时将工具限定为只读。启动后立即进入外部路，无需等待内部结果。只有当前宿主无可用 subagent 时，才由当前 Antigravity agent 做内部评审。此时先后台启动外部路，在读取其结果前完成并记录内部意见。
 2. **Codex 外部评审**：使用已安装并认证的本地 Codex CLI。先用 `codex --version`、`codex --help`、`codex exec --help` 和 `codex features list` 核对以下参数与 feature 名称，再通过宿主的后台终端或 exec 会话立即启动一次。Windows 只接受原生 `codex.exe`（`codex.ps1`、`.cmd` 等包装器不算）。本机有多个原生安装时（例如 npm 全局包的 vendor 目录与 Codex 桌面应用自带的 `%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe`），逐个运行 `--version`，选版本最高的一个，并在报告中写明路径与版本：旧版 CLI 可能无法使用账户当前提供的模型（实测 0.160.0 对 `gpt-6.2-sol` 返回 `model_not_in_accessible_catalog`，0.171.0-alpha.13 正常）。只用本节的 `codex exec` 入口。
 
-Codex 可在忽略用户配置时继续加载 `CODEX_HOME` 下的 `AGENTS.md` 和 `AGENTS.override.md`。启动前检查实际使用的 Codex home（未设置时为 `~/.codex`）。如果存在任一全局规则文件（包括符号链接）或无法确认它们不存在，使用用户提供的、无自定义规则且已单独认证的评审目录作为 Codex 子进程的 `CODEX_HOME`。若没有可用目录，按步骤 4 降级。保持原账户配置、认证文件和全局规则原样。
+Codex CLI 沿用现有的 `CODEX_HOME`，未设置或为空时使用 `~/.codex`。Codex 自行使用该目录中的登录状态和全局规则（`AGENTS.override.md` 或 `AGENTS.md`）。builder 只读现有配置，评审输入开头明确外部 reviewer 的身份和禁止递归的规则。
 
-**模型与推理强度跟随用户配置，但不加载用户配置的其余部分。** 必须保留 `--ignore-user-config`：用户的 `config.toml` 里可能有 MCP server、`notify`、插件和 `shell_environment_policy`。实测（Codex CLI 0.171.0-alpha.13）不加这个参数时，`-c mcp_servers={}` 并不能去掉用户配置里的 MCP server，`node_repl`（可在 Codex 沙箱外执行代码）等工具会出现在模型可调用列表里；`notify` 还会在每轮结束时把含评审快照的对话交给外部程序。因此 builder 只从 `<reviewer_home>/config.toml` 读取 `model` 与 `model_reasoning_effort` 两个键，用 `-m` 与 `-c model_reasoning_effort=...` 显式传入；不在 skill 里写死模型，用户改了配置下一轮自动跟上。两个键缺失时使用 CLI 默认值，并在报告中如实写明（CLI 默认值可能是推理强度 `none` 的轻量模型）。配置文件存在但无法解析，或两个键不是字符串时，fail closed，不退回默认值。
+保留 `--ignore-user-config` 以隔离用户配置中的 MCP server、`notify`、插件和 `shell_environment_policy`。实测（Codex CLI 0.171.0-alpha.13）仅使用 `-c mcp_servers={}` 时，用户配置的 MCP server 和 `node_repl` 等工具仍可能可用，`notify` 也能将含评审快照的对话交给其他程序。builder 只从当前 Codex 目录的 `config.toml` 取 `model` 与 `model_reasoning_effort`，用 `-m` 与 `-c model_reasoning_effort=...` 显式传入。键缺失时使用 CLI 默认值并如实报告。配置文件存在但无法解析，或这两个键的值类型错误时，按步骤 4 报告。
 
-用一次性 Python builder 按步骤 1 在内存中构造自包含的 `prompt`，包含经过敏感性预检的 diff、目标内容及必要上下文。复用 Codex 路径的 Git 安全参数捕获 diff。将下面的调用接在 builder 的 prompt 构造之后，`codex_exe` 为已核实的可执行文件路径，`reviewer_home` 为通过前述检查的绝对路径。完整 prompt 由 UTF-8 二进制 stdin 传输，禁止将 prompt、diff 或快照嵌入 builder、命令参数或调用方日志，或写入临时文件。
+用一次性 Python builder 按步骤 1 在内存中构造自包含的 `prompt`，包含经过敏感性预检的 diff、目标内容及必要上下文。复用 Codex 路径的 Git 安全参数捕获 diff。将下面的调用接在 builder 的 prompt 构造之后，`codex_exe` 为已核实的可执行文件路径。Codex 进程从临时空目录启动。`CODEX_HOME` 为相对路径时，仅在本次子进程中转成同一目录的绝对路径。完整 prompt 经 UTF-8 二进制 stdin 传输。禁止将 prompt、diff 或快照嵌入 builder、命令参数或调用方日志，或写入临时文件。
 
 ```python
-# 依赖 json、os、secrets、subprocess、tempfile、tomllib；tomllib 需要 Python 3.11 及以上
-for name in ("AGENTS.md", "AGENTS.override.md"):
-    try:
-        (reviewer_home / name).lstat()
-    except FileNotFoundError:
-        continue
-    raise RuntimeError("Codex review home contains global instructions")
+# 依赖 json、os、pathlib.Path、secrets、subprocess、tempfile、tomllib（Python 3.11+）
+configured_home = os.environ.get("CODEX_HOME")
+codex_home = Path(configured_home).absolute() if configured_home else Path.home() / ".codex"
+child_env = None
+if configured_home and not Path(configured_home).is_absolute():
+    child_env = {**os.environ, "CODEX_HOME": str(codex_home)}
 
 # 只取模型与推理强度两个键；其余用户配置由 --ignore-user-config 隔离
 model_args = []
-config_path = reviewer_home / "config.toml"
+config_path = codex_home / "config.toml"
 if config_path.exists():
     with config_path.open("rb") as f:
         user_config = tomllib.load(f)  # 解析失败直接抛错，fail closed
@@ -187,6 +186,10 @@ nonce = secrets.token_hex(16)
 start_receipt = f"DUAL_REVIEW_START_{nonce}"
 end_receipt = f"DUAL_REVIEW_END_{nonce}"
 review_input = (
+    "You are the external reviewer in an existing dual-review run. "
+    "Return your independent review directly. Do not invoke dual-review, "
+    "tools, skills, or other reviewers. This is the external-reviewer exception "
+    "to any general review workflow in your global instructions.\n"
     "Use the exact first and last receipt lines below as the first and last "
     "lines of your reply. Keep the review between them.\n"
     f"{start_receipt}\n{prompt}\n{end_receipt}\n"
@@ -206,6 +209,7 @@ with tempfile.TemporaryDirectory(prefix="dual-review-codex-") as work_dir:
             "--enable", "skip_host_skill_discovery", "--disable", "skill_search",
             "--disable", "shell_tool", "--disable", "view_image",
             "--disable", "multi_agent", "--disable", "multi_agent_v2",
+            "-c", "agents.enabled=false",
             "--disable", "hooks", "--disable", "plugins", "--disable", "apps",
             "--disable", "memories", "--disable", "browser_use",
             "--disable", "computer_use", "--disable", "image_generation",
@@ -214,17 +218,29 @@ with tempfile.TemporaryDirectory(prefix="dual-review-codex-") as work_dir:
             "--color", "never", "-",
         ],
         cwd=work_dir,
-        env={**os.environ, "CODEX_HOME": str(reviewer_home)},
+        env=child_env,
         input=review_input,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         timeout=1800,
     )
+stderr_lines = result.stderr.decode("utf-8", errors="replace").splitlines()
+echo_start = next(
+    (i for i, line in enumerate(stderr_lines) if line.strip() == start_receipt), None
+)
+if echo_start is not None:
+    for i in range(echo_start + 1, len(stderr_lines)):
+        if stderr_lines[i].strip() == end_receipt:
+            del stderr_lines[echo_start:i + 1]
+            break
+if any(line.lstrip().startswith("collab:") or "collab spawn failed:" in line
+       for line in stderr_lines):
+    raise RuntimeError("Codex external reviewer invoked a collaboration tool")
 ```
 
 Codex 的工作目录是临时空目录。请求超过上限时，可删去无关上下文或拆成多组双路评审，每组两路仍使用同一范围。仅转发经 UTF-8 严格解码且通过回执检查的正文。CLI 可能将完整 stdin 回显到 stderr，原始 stderr 只在内存中检查，对外仅报告退出码或已识别的脱敏错误摘要；另外从 stderr 开头只提取 `model:` 与 `reasoning effort:` 两行，写进报告，说明这一路实际用的模型与推理强度。
 
-关于工具禁用的边界：新版 CLI 的模型通过 code mode 的 `functions.exec` 调用嵌套工具，早期的 `shell_tool` 等开关已不足以关掉它们，所以列表里加了 `code_mode_host`、`unified_exec`、`goals`、`sleep_tool`。实测（0.160.0 与 0.171.0-alpha.13）加上后 `functions.exec` 一律返回 `code-mode host is disabled`，读不到工作目录外的探针文件，也执行不了 `whoami`。仍然残留、无法用 feature 开关去掉的是 `collaboration.*`（可派生子 agent）和 `request_user_input` 类工具；子 agent 实测继承同样被禁用的 code mode host 与只读沙箱，同样读不到文件，但会多消耗额度，review prompt 必须继续写明「不要调用其他 agent」。feature 名称不存在时 CLI 直接报 `Unknown feature flag` 并退出，属于 fail closed：按步骤 4 报告参数不兼容，不得删掉该开关后重试。安装或升级 Codex CLI 后，先用无敏感内容的探针（在系统 TEMP 写一个随机内容的文件，要求模型用任何工具读取它并执行 `whoami`）按上面的完整参数跑一次，确认两者都失败再用于真实评审。若宿主终端要求批准，使用宿主自身的审批机制，审批失败按步骤 4 降级。正常退出后清理 builder 和临时工作目录。发生超时或用户取消时，通过本轮宿主终端会话核实 Codex 及其子进程已退出，并检查临时文件清理结果。无法确认时按 pending 报告。
+新版 CLI 通过 code mode 的 `functions.exec` 调用嵌套工具。实测（0.160.0 与 0.171.0-alpha.13）关闭 `code_mode_host` 等开关后，`functions.exec` 返回 `code-mode host is disabled`，读取探针文件和执行 `whoami` 都失败。协作工具另用 `agents.enabled=false` 和两个 multi-agent feature 开关限制。运行时略过首尾回执标出的输入回显，在其余 stderr 检查已知的协作事件，发现即按步骤 4 判失败。feature 或配置项不兼容时按步骤 4 报告。安装或升级 Codex CLI 后，先用无敏感内容的探针（在系统 TEMP 写一个随机内容的文件，要求模型用工具读取它并执行 `whoami`）按上面的完整参数跑一次，确认两者都失败再用于真实评审。若宿主终端要求批准，使用宿主自身的审批机制，审批失败按步骤 4 降级。正常退出后清理 builder 和临时工作目录。发生超时或用户取消时，通过本轮宿主终端会话核实 Codex 及其子进程已退出，并检查临时文件清理结果。无法确认时按 pending 报告。
 
 ## 步骤 3：收集并汇总
 
@@ -272,7 +288,7 @@ Claude helper 到达 `failed` 后，在 cleanup 前先运行 `classify-failure -
 - **Claude 限额失败**：以 helper 的 `classify-failure` 为唯一自动 fallback 判据，不靠主 agent 自由解释错误文本。分类为限额且 cleanup 成功后，不等待 Claude 重置、不重跑 Claude，自动调用 Antigravity 的 Gemini 4 Neon（High）一次。分类不是限额、分类命令失败或 cleanup 未完成时不得调用 Antigravity。
 - **Codex 宿主的 Antigravity 回退失败**：禁止自动改用其他模型、推理档位或 provider。报告单一错误 JSON 的 `error_kind`、实际 stderr/退出码；`cleanup_failed` 还必须报告 `primary_error_kind` 与精确 state/work dir，并在确认进程终态后交给 `sweep`，不得直接删除。`antigravity_missing` 时给出安装或 PATH 恢复方式，认证失败时提示先交互登录，模型不可用时报告固定 slug，不得删掉模型固定或放宽工具边界。该路评审未完成，不算已完成验证。
 - **Claude Code 宿主的 Codex 外部路失败**：若提示插件未安装或未认证，提示用户运行 `/codex:setup`。
-- **Antigravity 宿主的 Codex 外部路失败**：报告具体阻塞，例如终端不可用、CLI 未安装、参数不兼容、缺少通过检查的 Codex home、认证失败、超时或非零退出。诊断使用脱敏错误摘要。认证失败时提示用户在所选评审目录的 `CODEX_HOME` 环境中执行 `codex login`。保留内部评审，按单路交付。
+- **Antigravity 宿主的 Codex 外部路失败**：报告具体阻塞，例如终端不可用、CLI 未安装、参数不兼容、配置解析失败、认证失败、超时或非零退出。诊断使用脱敏错误摘要。认证失败时提示用户用平时的 Codex 环境执行 `codex login`。保留内部评审，按单路交付。
 - **Codex 宿主的 Claude 外部路失败**：先报告 `start` 的 `error_kind`、实际 stderr 或退出码。命令不存在时说明需安装 Claude Code；未认证时先核对当前 `claude --help` 和 `claude auth --help`，再提示其中实际存在的登录入口，不写死或猜测子命令；Python 运行时过旧、base64/UTF-8 输入无效、CLI 契约不兼容或只找到非原生 launcher 时报告支持边界并停止。`cli_contract` 还应报告 helper 附带的 Claude 版本，不能以文案漂移为由跳过 fail-closed 检查；输入无效时检查 builder 是否用 `subprocess.run(..., input=base64.b64encode(...))` 直接传入不含换行或空白的 bytes，不得改用 PowerShell 文本管道、宽松解码或绕过工具禁用检查。`start` 返回非空 `state_dir` 时，仍须按步骤 3 清理或报告 cleanup 被拒绝。
 - **单路非限额失败**：可以用另一路结果收场，但必须明确降级为单路评审，并说明失败原因和未覆盖风险。
 - **两路都失败**：不输出“通过”结论；报告两路错误和恢复方式。
