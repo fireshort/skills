@@ -417,18 +417,7 @@ def validate_claude_contract(claude: str) -> None:
     normalized_help = help_text.lower()
     if "dontask" not in normalized_help:
         missing.append("dontAsk permission mode")
-    has_empty_marker = any(
-        marker in normalized_help
-        for marker in (
-            'use ""',
-            "use ''",
-            'set to ""',
-            "set to ''",
-            'pass ""',
-            "empty string",
-        )
-    )
-    if "disable all tools" not in normalized_help or not has_empty_marker:
+    if not has_tools_disable_all_semantics(completed.stdout or ""):
         missing.append('explicit `--tools ""` disable-all semantics')
     if completed.returncode != 0 or missing:
         detail = ", ".join(missing) if missing else f"exit {completed.returncode}"
@@ -444,6 +433,64 @@ def validate_claude_contract(claude: str) -> None:
             f"Claude Code CLI contract is incompatible: {detail}; "
             f"version: {version}; help: {excerpt}",
         )
+
+def extract_tools_help_block(raw_help: str) -> str:
+    """Extract the help block belonging specifically to the `--tools` option."""
+
+    option_header_re = re.compile(
+        r"^(?P<indent> *)(?:-[A-Za-z0-9],\s*)?(?P<flag>--[A-Za-z0-9][\w-]*|-[A-Za-z0-9])(?=$|[\s,=\[\]<>])"
+    )
+    active_indent: int | None = None
+    in_tools = False
+    collected: list[str] = []
+    for raw_line in raw_help.splitlines():
+        line = raw_line.expandtabs(4)
+        stripped = line.lstrip(" ")
+        if not stripped:
+            active_indent = None
+            in_tools = False
+            continue
+        indent = len(line) - len(stripped)
+        if active_indent is not None and indent > active_indent:
+            if in_tools:
+                collected.append(stripped)
+            continue
+        active_indent = None
+        in_tools = False
+        header = option_header_re.match(line)
+        if header is not None:
+            active_indent = len(header.group("indent"))
+            if header.group("flag").lower() == "--tools":
+                in_tools = True
+                collected.append(stripped)
+    return " ".join(" ".join(collected).split()).lower()
+
+
+def has_tools_disable_all_semantics(raw_help: str) -> bool:
+    """Verify `--tools ""` explicitly documents disabling all built-in tools."""
+
+    tools_block = extract_tools_help_block(raw_help)
+    if not tools_block:
+        return False
+    has_empty_marker = any(
+        marker in tools_block
+        for marker in (
+            'use ""',
+            "use ''",
+            'set to ""',
+            "set to ''",
+            'pass ""',
+            "pass ''",
+            "empty string",
+        )
+    )
+    if "disable all tools" in tools_block and has_empty_marker:
+        return True
+    return (
+        re.search(r'(?<!["\'])(?:""|\'\')(?!["\'])\s+for\s+none\b', tools_block)
+        is not None
+    )
+
 
 def read_linux_process_stat(pid: int) -> tuple[str, int, str]:
     """Return Linux process state, process group, and start-time marker."""
@@ -2513,6 +2560,56 @@ def run_self_test(_: argparse.Namespace) -> int:
     assert validated_prompt_sha256("a" * 63) is None
     assert validated_prompt_sha256(None) is None
     checks.append("prompt_sha256_validation")
+
+    assert has_tools_disable_all_semantics(
+        'Options:\n  --tools <tools...>  Specify tool list. Use "" to disable all tools.\n  --verbose           Verbose\n'
+    )
+    assert has_tools_disable_all_semantics(
+        'Options:\n'
+        '  --restricted        Removes built-in tools unless\n'
+        '                      --tools names them.\n'
+        '  --tools <tools...>  Only works with --print mode. Built-in tools to make\n'
+        '                      available: "" for none, "default" for the default set\n'
+        '  --verbose           Override verbose setting\n'
+    )
+    assert has_tools_disable_all_semantics(
+        "  --tools <tools...>  Built-in tools to make available: '' for none\n"
+    )
+    assert has_tools_disable_all_semantics(
+        "  --tools <tools...>  Pass '' to disable all tools\n"
+    )
+    # 反向：其他选项内联提及 --tools 且自带 "" for none，而真实 --tools 不支持
+    assert not has_tools_disable_all_semantics(
+        'Options:\n'
+        '  --other <list>      Overrides --tools with "" for none\n'
+        '  --tools <tools...>  Specify built-in tool names\n'
+    )
+    # 反向：--tools 后紧跟无长别名的短选项或 Commands 章节含 "" for none
+    assert not has_tools_disable_all_semantics(
+        'Options:\n'
+        '  --tools <tools...>  Specify built-in tool names\n'
+        '  -x <val>            Use "" for none\n'
+    )
+    assert not has_tools_disable_all_semantics(
+        'Options:\n'
+        '  --tools <tools...>  Specify built-in tool names\n'
+        'Commands:\n'
+        '  reset               Pass "" for none\n'
+    )
+    # 反向：旧版分支跨选项拼凑（其他选项含 disable all tools 与 empty string）
+    assert not has_tools_disable_all_semantics(
+        'Options:\n'
+        '  --bare              Disable all tools; pass empty string to skip\n'
+        '  --tools <tools...>  Specify built-in tool names\n'
+    )
+    # 反向：三引号与缺空串标记
+    assert not has_tools_disable_all_semantics(
+        '  --tools <tools...>  Built-in tools: """ for none\n'
+    )
+    assert not has_tools_disable_all_semantics(
+        "  --tools <tools...>  Disable all tools\n"
+    )
+    checks.append("tools_disable_all_help_contract")
 
 
     class BinaryInput:
