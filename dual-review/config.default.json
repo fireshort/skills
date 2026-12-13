@@ -1,0 +1,14 @@
+{
+  "codex": [
+    {"provider": "kiro-cli", "model": "claude-opus-5.5", "effort": "high"},
+    {"provider": "agy", "model": "gemini-4-neon-high"}
+  ],
+  "claude-code": [
+    {"provider": "codex-plugin"},
+    {"provider": "agy", "model": "gemini-4-neon-high"}
+  ],
+  "antigravity": [
+    {"provider": "codex-cli"},
+    {"provider": "claude-code"}
+  ]
+}

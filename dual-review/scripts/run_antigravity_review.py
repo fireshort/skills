@@ -20,9 +20,11 @@ import time
 from typing import Any
 
 import run_claude_review as lifecycle
+import review_config
 
 
-DEFAULT_MODEL = "gemini-4-neon-high"
+# Fixture for offline protocol tests only. Runtime callers pass the resolved slug.
+TEST_MODEL = "gemini-4-neon-high"
 DEFAULT_TIMEOUT_SECONDS = 1800
 STATE_PREFIX = "dual-review-antigravity-"
 WORK_PREFIX = "dual-review-work-antigravity-"
@@ -81,6 +83,19 @@ class ReviewError(RuntimeError):
         super().__init__(message)
         self.error_kind = error_kind
         self.details = details or {}
+
+
+def exit_error(provider: str, code: int, diagnostic: bytes) -> ReviewError:
+    """Never echo untrusted CLI output (it can include the entire snapshot)."""
+    text = diagnostic[-4096:].lower()
+    hint = "check CLI compatibility and account access"
+    if any(word in text for word in (b"authentication", b"not logged in", b"login", b"unauthorized")):
+        hint = "check CLI login"
+    elif any(word in text for word in (b"connection", b"network", b"dns", b"timed out")):
+        hint = "check network connectivity"
+    elif b"model" in text and (b"unavailable" in text or b"not available" in text):
+        hint = "check model availability"
+    return ReviewError(f"{provider}_exit", f"{provider} exited with {code}: {hint}", {"exit_code": code})
 
 
 def read_prompt_base64() -> bytes:
@@ -401,11 +416,8 @@ def validate_antigravity_contract(executable: Path, model: str) -> None:
     models_result = run_contract_command([str(executable), "models"], 90)
     models_text = models_result.stdout.decode("utf-8", errors="replace")
     if models_result.returncode != 0:
-        stderr = models_result.stderr.decode("utf-8", errors="replace")[-2000:]
-        raise ReviewError(
-            "antigravity_models",
-            f"agy models failed with exit {models_result.returncode}: {stderr}",
-        )
+        failure = exit_error("agy models", models_result.returncode, models_result.stderr)
+        raise ReviewError("antigravity_models", str(failure), failure.details)
     slugs = {line.split("\t", 1)[0].strip() for line in models_text.splitlines() if line.strip()}
     if model not in slugs:
         raise ReviewError(
@@ -423,6 +435,7 @@ def parse_antigravity_stream(
     stdout_raw: bytes,
     expected_model: str,
     expected_cwd: Path,
+    returncode: int = 0,
 ) -> str:
     try:
         text = stdout_raw.decode("utf-8", errors="strict")
@@ -431,12 +444,13 @@ def parse_antigravity_stream(
     init: dict[str, Any] | None = None
     result: dict[str, Any] | None = None
     terminal_seen = False
+    response_seen = False
     for line_number, line in enumerate(text.splitlines(), start=1):
         if not line.strip():
             continue
         try:
-            event = json.loads(line)
-        except json.JSONDecodeError as exc:
+            event = review_config.parse(line)
+        except ValueError as exc:
             raise ReviewError(
                 "antigravity_protocol",
                 f"invalid stream-json line {line_number}: {exc}",
@@ -451,6 +465,7 @@ def parse_antigravity_stream(
                 raise ReviewError("antigravity_protocol", "step outside active turn")
             update = event.get("step_update") or {}
             step_type = update.get("step_type")
+            response_seen |= step_type == "agent_response"
             if (
                 step_type not in {"user_input", "agent_response", "checkpoint", "finish"}
                 or update.get("tool_name")
@@ -503,10 +518,17 @@ def parse_antigravity_stream(
             "antigravity_schema_mismatch",
             "agy init did not confirm the required review schema",
         )
+    if returncode != 0:
+        if (returncode > 0 and result.get("status") in ("ERROR", "FAILED")
+                and not response_seen and not result.get("response")
+                and not result.get("structured_output")
+                and result.get("error") in ("QUOTA_EXCEEDED", "QUOTA_EXHAUSTED")):
+            raise ReviewError("quota_exceeded", "agy reported exhausted quota")
+        raise ReviewError("antigravity_exit", f"agy exited with {returncode}")
     if result.get("status") != "SUCCESS":
         raise ReviewError(
             "antigravity_failed",
-            f"agy result status={result.get('status')!r}: {result.get('error') or ''}",
+            "agy did not report a successful terminal result",
         )
     if result.get("json_schema") != REVIEW_SCHEMA:
         raise ReviewError(
@@ -621,13 +643,12 @@ def execute_antigravity(
         except KeyboardInterrupt:
             lifecycle.terminate_claude(process, process_group, identity, child_marker)
             raise
-        if process.returncode != 0:
-            stderr = stderr_raw.decode("utf-8", errors="replace")[-4000:]
-            raise ReviewError(
-                "antigravity_exit",
-                f"agy exited with {process.returncode}: {stderr}",
-            )
-        return parse_antigravity_stream(stdout_raw, model, work_dir)
+        try:
+            return parse_antigravity_stream(stdout_raw, model, work_dir, process.returncode)
+        except (ValueError, TypeError, KeyError, AttributeError, ReviewError) as exc:
+            if process.returncode and getattr(exc, "error_kind", None) != "quota_exceeded":
+                raise exit_error("antigravity", process.returncode, stderr_raw) from exc
+            raise
     finally:
         primary_exception = sys.exc_info()[1]
         cleanup_errors: list[str] = []
@@ -670,7 +691,7 @@ def validate_prompt_hash(prompt_raw: bytes, expected_sha256: str) -> None:
     if actual_sha256 != expected_sha256:
         raise ReviewError(
             "prompt_hash_mismatch",
-            "fallback prompt bytes do not match the Claude review snapshot",
+            "prompt bytes do not match the approved review snapshot",
         )
 
 
@@ -683,10 +704,15 @@ def run_review(args: argparse.Namespace) -> int:
         prompt_raw = read_prompt_base64()
         validate_prompt_hash(prompt_raw, args.expected_prompt_sha256)
         executable = resolve_antigravity_binary(args.antigravity_bin)
-        validate_antigravity_contract(executable, DEFAULT_MODEL)
+        model = args.model
+        if model is None:  # Compatibility for pre-configuration builders.
+            defaults = review_config.load_config(review_config.DEFAULTS)
+            model = next(c["model"] for route in defaults.values() for c in route
+                         if c["provider"] == "agy")
+        validate_antigravity_contract(executable, model)
         state_dir, work_dir = create_private_state()
         review = execute_antigravity(
-            executable, DEFAULT_MODEL, prompt_raw, args.timeout, state_dir, work_dir
+            executable, model, prompt_raw, args.timeout, state_dir, work_dir
         )
         lifecycle.write_stdout_bytes(review.encode("utf-8", errors="strict"))
         return 0
@@ -704,6 +730,8 @@ def run_review(args: argparse.Namespace) -> int:
         }
         if isinstance(exc, ReviewError):
             payload.update(exc.details)
+        if error_kind == "quota_exceeded":
+            payload.update(quota_limited=True, prompt_sha256=args.expected_prompt_sha256)
         print(
             json.dumps(
                 payload,
@@ -811,7 +839,7 @@ def run_self_test(_: argparse.Namespace) -> int:
         {
             "event": "init",
             "init": {
-                "model": DEFAULT_MODEL,
+                "model": TEST_MODEL,
                 "cwd": str(Path.cwd()),
                 "permission_mode": "request-review",
                 "tools": ["run_command"],
@@ -849,7 +877,7 @@ def run_self_test(_: argparse.Namespace) -> int:
     ]
     payload = ("\n".join(json.dumps(item) for item in good) + "\n").encode()
     assert (
-        parse_antigravity_stream(payload, DEFAULT_MODEL, Path.cwd())
+        parse_antigravity_stream(payload, TEST_MODEL, Path.cwd())
         == structured_review["review"] + "\n\nDecision：pass\n"
     )
     tool_payload = list(good)
@@ -867,7 +895,7 @@ def run_self_test(_: argparse.Namespace) -> int:
     try:
         parse_antigravity_stream(
             ("\n".join(json.dumps(item) for item in tool_payload) + "\n").encode(),
-            DEFAULT_MODEL,
+            TEST_MODEL,
             Path.cwd(),
         )
     except ReviewError as exc:
@@ -878,7 +906,7 @@ def run_self_test(_: argparse.Namespace) -> int:
     try:
         parse_antigravity_stream(
             ("\n".join(json.dumps(item) for item in invalid_order) + "\n").encode(),
-            DEFAULT_MODEL,
+            TEST_MODEL,
             Path.cwd(),
         )
     except ReviewError as exc:
@@ -900,7 +928,7 @@ def run_self_test(_: argparse.Namespace) -> int:
     try:
         parse_antigravity_stream(
             ("\n".join(json.dumps(item) for item in unknown_payload) + "\n").encode(),
-            DEFAULT_MODEL,
+            TEST_MODEL,
             Path.cwd(),
         )
     except ReviewError as exc:
@@ -912,7 +940,7 @@ def run_self_test(_: argparse.Namespace) -> int:
     try:
         parse_antigravity_stream(
             ("\n".join(json.dumps(item) for item in invalid_schema) + "\n").encode(),
-            DEFAULT_MODEL,
+            TEST_MODEL,
             Path.cwd(),
         )
     except ReviewError as exc:
@@ -924,7 +952,7 @@ def run_self_test(_: argparse.Namespace) -> int:
         try:
             parse_antigravity_stream(
                 ("\n".join(json.dumps(item) for item in events) + "\n").encode(),
-                DEFAULT_MODEL,
+                TEST_MODEL,
                 Path.cwd(),
             )
         except ReviewError as exc:
@@ -990,6 +1018,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = commands.add_parser("run", help="run one synchronous Antigravity review")
     run.add_argument("--prompt-base64-stdin", action="store_true", required=True)
     run.add_argument("--antigravity-bin", default="agy")
+    run.add_argument("--model", type=review_config.validate_model)
     run.add_argument("--expected-prompt-sha256", required=True)
     run.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS)
     run.set_defaults(func=run_review)

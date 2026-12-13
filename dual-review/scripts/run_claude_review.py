@@ -25,6 +25,8 @@ import threading
 import time
 from typing import Any
 
+import review_config
+
 SYSTEM_GUARD = (
     "You are one tool-free reviewer in a dual-review workflow. Review only the "
     "preflight-approved snapshot supplied in the prompt. Do not modify files, create "
@@ -364,7 +366,7 @@ def remove_private_directories(state_dir: Path, work_dir: Path | None) -> None:
     shutil.rmtree(state_dir)
 
 
-def validate_claude_contract(claude: str) -> None:
+def validate_claude_contract(claude: str, model_flags: tuple[str, ...] = ()) -> None:
     options: dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
@@ -403,6 +405,7 @@ def validate_claude_contract(claude: str) -> None:
         )
 
     required_flags = [
+        *model_flags,
         "--safe-mode",
         "--permission-mode",
         "--tools",
@@ -1055,6 +1058,15 @@ def _start_review(args: argparse.Namespace) -> int:
         raise StartReviewError(exc.error_kind, str(exc)) from exc
     prompt_bytes = len(prompt_raw)
     prompt_sha256 = hashlib.sha256(prompt_raw).hexdigest()
+    expected = args.expected_prompt_sha256
+    if expected is not None and expected != prompt_sha256:
+        raise StartReviewError("prompt_hash_mismatch", "review snapshot changed")
+    selection = {"provider": "claude-code"}
+    if args.model is not None:
+        selection["model"] = args.model
+    if args.effort is not None:
+        selection["effort"] = args.effort
+    options = review_config.model_args(selection)
 
     claude = shutil.which(args.claude_bin)
     if not claude:
@@ -1063,7 +1075,7 @@ def _start_review(args: argparse.Namespace) -> int:
         )
     claude = str(Path(claude).resolve())
     validate_native_claude_binary(claude)
-    validate_claude_contract(claude)
+    validate_claude_contract(claude, tuple(options[::2]))
 
     state_dir, work_dir = create_private_directories()
     worker: subprocess.Popen[Any] | None = None
@@ -1087,6 +1099,8 @@ def _start_review(args: argparse.Namespace) -> int:
             "worker_record_before_child": True,
             "cwd": str(cwd),
             "claude": claude,
+            "requested_model": args.model,
+            "requested_effort": args.effort,
             "worker_executable": sys.executable,
             "worker_identity": None,
             "token": state_token,
@@ -1108,6 +1122,7 @@ def _start_review(args: argparse.Namespace) -> int:
             claude,
             "--timeout",
             str(args.timeout),
+            *options,
         ]
         worker_env = os.environ.copy()
         worker_env[TOKEN_ENV] = state_token
@@ -1387,6 +1402,8 @@ def run_worker(args: argparse.Namespace) -> int:
             "--no-chrome",
             "--output-format",
             "text",
+            *(["--model", args.model] if args.model else []),
+            *(["--effort", args.effort] if args.effort else []),
         ]
         child_marker = secrets.token_urlsafe(32)
         claude_env = os.environ.copy()
@@ -2855,6 +2872,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="read unwrapped base64 of the approved UTF-8 prompt from stdin",
     )
     start.add_argument("--claude-bin", default="claude")
+    start.add_argument("--expected-prompt-sha256")
+    start.add_argument("--model")
+    start.add_argument("--effort", choices=review_config.EFFORTS["claude-code"])
     start.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS)
     start.set_defaults(func=start_review)
 
@@ -2892,6 +2912,8 @@ def build_parser() -> argparse.ArgumentParser:
     worker = commands.add_parser("_worker", help="internal worker")
     worker.add_argument("--state-dir", required=True)
     worker.add_argument("--claude-bin", required=True)
+    worker.add_argument("--model", type=review_config.validate_model)
+    worker.add_argument("--effort", choices=review_config.EFFORTS["claude-code"])
     worker.add_argument("--timeout", type=int, required=True)
     worker.set_defaults(func=run_worker)
 
