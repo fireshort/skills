@@ -10,5 +10,9 @@
   "antigravity": [
     {"provider": "codex-cli"},
     {"provider": "claude-code"}
+  ],
+  "kiro": [
+    {"provider": "agy", "model": "gemini-4-neon-high"},
+    {"provider": "codex-cli"}
   ]
 }

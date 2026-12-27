@@ -1,6 +1,6 @@
 ---
 name: dual-review
-description: Claude Code、Codex、Antigravity 的双重评审工作流。合并宿主内部意见与可配置的外部独立评审，支持 Kiro CLI、agy、Claude Code CLI、Codex CLI 和 Codex 插件。用户提出评审、review、code review、请评审、检查代码、审查，或流程要求 spec review、plan review、requesting-code-review 时使用。
+description: Claude Code、Codex、Antigravity、Kiro 的双重评审工作流。合并宿主内部意见与可配置的外部独立评审，支持 Kiro CLI、agy、Claude Code CLI、Codex CLI 和 Codex 插件。用户提出评审、review、code review、请评审、检查代码、审查，或流程要求 spec review、plan review、requesting-code-review 时使用。
 ---
 
 # 双重评审工作流
@@ -10,7 +10,7 @@ description: Claude Code、Codex、Antigravity 的双重评审工作流。合并
 ### 候选与回退规则
 
 - 取已加载的 `SKILL.md` 所在目录为 `<skill-dir>`。使用 Python 3.10+（Windows 用 CPython 3.12.4+，优先 `py -3` 再试 `python`，其他系统优先 `python3`，codex-cli 需 3.11+）。核实 `--version`，全程复用同一解释器。
-- 运行 `<python-exe> "<skill-dir>/scripts/review_config.py" --host codex`，按宿主替换为 `codex`、`claude-code` 或 `antigravity`。默认值见 [config.default.json](config.default.json)，个人 `~/.config/dual-review/config.json` 按宿主替换整个数组。不读取项目覆盖。Python 不可用、非零退出或结果异常时只运行内部评审，不能猜默认候选。
+- 运行 `<python-exe> "<skill-dir>/scripts/review_config.py" --host codex`，按宿主替换为 `codex`、`claude-code`、`antigravity` 或 `kiro`。默认值见 [config.default.json](config.default.json)，个人 `~/.config/dual-review/config.json` 按宿主替换整个数组。不读取项目覆盖。Python 不可用、非零退出或结果异常时只运行内部评审，不能猜默认候选。
 - 仅用户本轮明确指定时覆盖。如“这次用 agy”追加 `--only agy`，优先沿用当前候选的模型，只运行该项。明确给出完整候选或模型时追加 `--override-json '<JSON 数组>'`，通过 argv 传值，不拼接 shell 命令。两参数互斥，不写回。配置不能扩大授权，未获对应服务发送授权时停止外部路。
 - 保存解析输出的一或两项及各自的 `model_args`，本轮不重读、不改顺序。`provider` 选择下文唯一对应的入口。插件只能在 Claude Code 使用。禁止宿主评审自己，禁止自动更换模型或推理档位。
 - 启动前记录 `git status --porcelain`、批准材料的路径与逐份 SHA-256，含安全 Git 前缀获得的 diff、获准未跟踪文件、规则、指定文档及必要的跟踪源码、配置和测试。第二项发送前再次比对状态与完整清单，从即将发送的字节重算哈希，增删或变化均停止并报告路径。插件仅能按授权范围只读检查仓库。其余均用自包含快照，两项均为快照时还须逐字节匹配包装前 prompt 的 SHA-256。
@@ -23,12 +23,12 @@ description: Claude Code、Codex、Antigravity 的双重评审工作流。合并
 3. 启动第一路后立即启动第二路，不等待第一路完成；两路都到达成功或判定失败的终态后再汇总。
 4. 外部 reviewer 是 `dual-review` 的组成部分。即使它读到“评审一律调用 dual-review”的规则，也只能输出本路独立意见，不得再次启动双路评审。
 5. 只向外部 reviewer 提供指定文档、diff，以及核实所必需的 Git 跟踪源码、测试和配置。禁止发送 `.env`、密钥、token、数据库、用户数据、生产日志和无关私有内容。
-6. reviewer 的只读边界必须按“可能只是指令级约束”处理。启动两路前统一记录 `git status` 和目标 diff，结束后重新核对；若 reviewer 产生任何修改，立即报告并将该路判为失败，不自动回退或清理修改。Codex 宿主与 Antigravity 宿主的外部 Claude 已同时禁用工具并运行在私有临时目录，无需为该路单独重复 Git 核对，但流程结束时的整体核对不能省略。
+6. reviewer 的只读边界必须按“可能只是指令级约束”处理。启动两路前统一记录 `git status` 和目标 diff，结束后重新核对；若 reviewer 产生任何修改，立即报告并将该路判为失败，不自动回退或清理修改。非 Claude Code 宿主使用 `claude-code` 外部入口时已同时禁用工具并运行在私有临时目录，无需为该路单独重复 Git 核对，但流程结束时的整体核对不能省略。
 7. 任何宿主启动 Claude helper 后必须保存 `state_dir`；无论成功或失败，结果收集后都必须执行 cleanup。cleanup 未成功前不得把临时评审输出与控制状态视为已清除。
 
 ## 调用方式
 
-Claude Code 和 Antigravity：
+Claude Code、Antigravity 和 Kiro：
 
 ```text
 /dual-review code --uncommitted [主题名]
@@ -87,6 +87,7 @@ $dual-review
 - Claude Code → 使用 Claude Code Agent。专属工具示例为 Claude Code 的 `Agent` / `Task`。
 - Codex → 使用 Codex subagent。专属工具示例为 Codex 的 `spawn_agent` / `wait_agent`。
 - Antigravity → 使用 Antigravity 内部评审。专属工具示例为 Antigravity 的 `invoke_subagent`。
+- Kiro → 使用 Kiro 内部评审。专属工具示例为 Kiro 的 `invoke_sub_agent`（CLI 2.x 为 `use_subagent`）与 `disclose_context`（系统声明优先，`introspect` 等跨产品共享工具仅作辅助参考）。
 - 外部评审入口不可用时，保留当前宿主判定和可运行的内部评审。
 - 无法识别宿主时，只运行可确认的内部评审，按步骤 4 报告为单路评审并注明宿主未知。
 
@@ -99,6 +100,8 @@ $dual-review
 **Codex 内部评审**：使用当前 Codex 提供的 `spawn_agent` 或等价 subagent 工具启动独立 reviewer。传入完整评审目标与范围；要求只读、禁止再次调用 reviewer。保留足够的任务上下文，但不要把主 agent 的预设结论写进 prompt。若可收窄 subagent 工具或权限则必须收窄，否则适用核心规则中的评审前后 Git 核对。
 
 **Antigravity 内部评审**：用当前宿主的 `invoke_subagent` 在后台启动独立 reviewer，继承当前 workspace，传入完整评审范围，并在支持时将工具限定为只读。启动后立即进入外部路，无需等待内部结果。只有当前宿主无可用 subagent 时，才由当前 Antigravity agent 做内部评审。此时先后台启动外部路，在读取其结果前完成并记录内部意见。
+
+**Kiro 内部评审**：在具备后台终端（Kiro IDE 的 `control_bash_process` / `control_pwsh_process` 等）或 background job（Kiro CLI 3.9.0+ V3 会话）能力时，先在后台启动本轮外部路，再立即调用 `invoke_sub_agent`（IDE 与 CLI V3；CLI 2.x 为 `use_subagent`）启动独立内部 reviewer（无论 subagent 调用是否阻塞都能保证两路并行），传入完整评审目标与范围，要求只读、禁止调用 `dual-review` 或其他评审 agent；若当前会话已列出只读评审 custom agent，可优先使用，不要靠试错探测不存在的 agent 名。若无可用 subagent 但有后台能力，先在后台启动外部路，在读取外部结果前由当前 Kiro agent 完成并记录内部意见。若无后台能力（如 CLI < 3.9.0 或非 V3 引擎仅支持前台 shell），先由内部路（subagent，或在同时无 subagent 时由当前 Kiro agent）完成并记录内部意见，再仅当前台超时余量足以容纳外部耗时（`agy` 须不少于 `--timeout + 180` 秒，`codex-cli` 按 builder 的 `timeout` 估算；必要时缩短 helper `--timeout` 或 `codex-cli` builder 的 `timeout`）时前台运行外部路，否则按步骤 4 降级为单路评审。Kiro 默认 subagent 继承主 agent 写入工具，除非已收窄为只读 custom agent，否则适用核心规则中的评审前后 Git 核对。
 
 ### codex-plugin（仅 Claude Code）
 
@@ -148,19 +151,21 @@ sys.exit(result.returncode)
 
 禁用 PowerShell 文本管道和普通 print 传输，按 UTF-8 捕获。Windows Codex restricted-token 下所有 helper 调用（含自测、sweep 和生命周期命令）从首次起均按下文最小提权，不适用此沙箱的宿主按自身审批机制运行。同步 run 与后台 start 的审批对象都是固定路径的单次 builder，不申请通用 Python 前缀。审批说明要对应实际入口、材料范围、临时会话、进程与清理风险。
 
-Claude Code 宿主中，所有同步 CLI 默认超时 1800 秒，超过 Claude Code Bash 工具前台的最长超时。builder 必须用 Bash 的 `run_in_background: true` 启动，再按 10–30 秒间隔用 BashOutput 或等价工具读取输出，不得用前台 Bash 等待。builder 必须以二进制方式把 helper 的完整 stdout、stderr 原样转发，并以 helper 的退出码退出，不能吞掉非零退出；宿主保存后台任务 ID，按 UTF-8 回收两条输出流和退出码。
+Claude Code 宿主中，所有同步外部 CLI 默认超时 1800 秒，超过 Claude Code Bash 工具前台的最长超时。builder 必须用 Bash 的 `run_in_background: true` 启动，再按 10–30 秒间隔用 BashOutput 或等价工具读取输出，不得用前台 Bash 等待。helper 入口（`agy`、`kiro-cli`）的 builder 必须以二进制方式把 helper 的完整 stdout、stderr 原样转发并以 helper 的退出码退出；`codex-cli` 入口的 builder 必须遵守 `### codex-cli` 约定，只在内存中检查原始 stderr（不得原样转发含回显快照的 stderr），仅向外输出校验后的正文（或限额 JSON、脱敏摘要及 `model:`/`reasoning effort:` 两行）并保留非零退出码。宿主保存后台任务 ID，按 UTF-8 回收输出流和退出码。
+
+Kiro 宿主中，同步外部 CLI（默认超时 1800 秒）同样遵循上述分工：helper 入口（`agy`）的 builder 以二进制方式原样转发完整 stdout、stderr 与原始退出码，不能吞掉非零退出；`codex-cli` 入口的 builder 只在内存中检查 `codex` 原始 stderr，严禁原样转发，仅向外输出经回执校验的正文（或限额 JSON、脱敏错误摘要及 `model:`/`reasoning effort:` 两行）并保留非零退出码。在 Kiro IDE 使用后台终端工具按 10–30 秒间隔读取输出，在 Kiro CLI 3.9.0+ V3 借助 background job 回收；走前台降级时同样按 UTF-8 分别回收输出流与退出码。若当前 Kiro 终端或后台工具合并了 stdout/stderr、无法保证 UTF-8 完整输出或无法可靠取得真实退出码，则不得从混合文本中猜测限额 JSON 或触发回退，一律按非限额失败降级；首次在 Kiro IDE/CLI 依赖外部路前，可用合成探针（向 stdout、stderr 分别输出不同标记并以退出码 3 退出）核实三者能否独立取回。
 
 ### kiro-cli（仅 Windows）
 
 使用 `run_kiro_review.py`，首次调用前执行 `sweep --older-than 86400`，与 agy 共用成对所有权协议和临时目录前缀。核实原生 kiro-cli，Windows 也检查 `%LOCALAPPDATA%/Kiro-Cli/kiro-cli.exe`。helper 在独立工作区运行 V2，重定向 KIRO_HOME、KIRO_CLI_HOME，先检查 CLI 参数、私有设置与模型列表。随机 agent 关闭工具、资源、hooks 和 MCP 继承，额外传 `--trust-tools=`。只提交批准快照，禁止信任工作区或恢复会话。正常收口删除含会话的临时目录，强杀后可能残留，按 sweep 结果报告。
 
-额度失败也须核实私有会话、工作区、agent、模型和档位。只采信通过事件顺序、档位、终态、回执及会话模型检查的 stdout。拒绝工具事件、混合会话和截断。Kiro 和 agy 均为同步进程，以宿主后台任务等待并回收，退出码 0 后再检查分级和 gate。非零时只读 stderr 的单个 JSON，必须退出码 1、`error_kind=quota_exceeded`、`quota_limited=true` 且 `prompt_sha256` 与记录一致才可能回退。Kiro 仅匹配 V2 prompt 阶段 runError 的完整限额消息，agy 仅匹配失败 result 中明确的额度错误。真实限额格式尚未实测。安装或升级后先用合成样例冒烟。
+额度失败也须核实私有会话、工作区、agent、模型和档位。只采信通过事件顺序、档位、终态、回执及会话模型检查的 stdout。拒绝工具事件、混合会话和截断。Kiro helper 为同步进程，以宿主后台任务等待并回收，退出码 0 后再检查分级和 gate。非零时只读 stderr 的单个 JSON，仅当位于第一候选、存在第二候选且清理成功，同时满足退出码 1、`error_kind=quota_exceeded`、`quota_limited=true` 且 `prompt_sha256` 与记录一致时才尝试第二候选一次。Kiro 仅匹配 V2 prompt 阶段 runError 的完整限额消息，真实限额格式尚未实测。安装或升级后先用合成样例冒烟。
 
 ### agy（仅 Windows）
 
 builder 可通过 `--antigravity-bin <绝对路径>` 指定新安装但尚未进入当前 PATH 的 `agy`；helper 在 Windows 还会检查 `%LOCALAPPDATA%/agy/bin/agy.exe`。helper 会验证 `agy --help` 与 `agy models`，固定本轮解析出的 slug，在私有空目录中启用 Windows AppContainer `--sandbox` 和 `--disable-slash-commands`。启动前还会读取全局 Antigravity 设置：只接受 `request-review` / `strict`，且 `permissions.allow` 必须为空；启动后的 `init.cwd`、`permission_mode`、模型和事件类型继续严格核对。私有工作区用于本轮运行和日志，结束后删除。AGY 1.5.12 实测在 `request-review` 下仍可能写入私有工作区，`init.permission_mode` 也不证明运行时 `agentMode`。headless 会拒绝需要交互审批的工具调用，并继续本轮运行（soft-deny）。输出使用固定 `--json-schema`，要求非空 `review` 与中性枚举 `decision: pass|revise`，并同时核对 `init.json_schema`、`result.json_schema` 和只含这两个字段的 `structured_output`。自由文本 `response` 不作为评审来源：agy 1.1.21 实测会在其中注入 schema 外的内部展示字段，而 `structured_output` 才是 CLI 按 schema 解析后的权威值。主流程按当前评审类型确定性映射 decision：代码对应“可合并 / 需修改后再合并”，设计与计划对应“可进入实现 / 需修改后再进入实现”，不得让模型自由改写 Gate 语义。`checkpoint` / `finish` 仅在状态合法且没有 `tool_name`、`tool_info`、`subagent_info` 时接受；任何未知 step、真实工具/子 agent、非成功终态、schema 不一致、无效结构化输出或非 UTF-8 输出都判失败。它不会把仓库作为 Antigravity workspace，也不会复用 Claude 的 state directory。
 
-Antigravity helper 是同步进程；用宿主的 exec session 或等价机制等待，仍按 10–30 秒间隔获取新输出，不启动第二个 fallback。Windows 下先把 helper 自身加入 kill-on-close Job Object，再创建 agy；子进程在创建时原子继承 Job，消除 `Popen` 返回到事后分配 Job 之间的强杀窗口。helper 正常结束时由系统关闭句柄，宿主强杀时 Job 同时终止 agy 进程树；超时或取消仍先收口直属 `Popen`。官方 headless 契约默认不续接会话；完整 prompt、base64 和源码快照仍不得进入 argv、调用方日志或临时文件。helper 自有 `agy.log` 位于带随机 ownership 的私有 work dir：state owner 与 work marker 必须用同一 token、协议版本和规范化路径双向绑定，正常终态核对后立即删除；宿主被强杀导致 `finally` 未执行时，下次可由 `sweep` 在核实 ownership 与 helper/agy PID 创建 identity 都已终止后安全清理。
+Antigravity helper 是同步进程；用宿主的 exec session 或后台任务机制等待并按 10–30 秒间隔获取新输出，退出码 0 后再检查分级和 gate。限额回退严格按“候选与回退规则”执行：非零退出时只读 stderr 的单个 JSON，仅当 `agy` 位于第一候选、存在第二候选且清理成功，同时满足退出码 1、`error_kind=quota_exceeded`、`quota_limited=true` 且 `prompt_sha256` 与记录一致时，才尝试第二候选一次；若已处于第二候选、清理失败或为其他错误则不再回退。`agy` 仅匹配失败 result 中明确的额度错误，真实限额格式尚未实测。Windows 下先把 helper 自身加入 kill-on-close Job Object，再创建 agy；子进程在创建时原子继承 Job，消除 `Popen` 返回到事后分配 Job 之间的强杀窗口。helper 正常结束时由系统关闭句柄，宿主强杀时 Job 同时终止 agy 进程树；超时或取消仍先收口直属 `Popen`。官方 headless 契约默认不续接会话；完整 prompt、base64 和源码快照仍不得进入 argv、调用方日志或临时文件。helper 自有 `agy.log` 位于带随机 ownership 的私有 work dir：state owner 与 work marker 必须用同一 token、协议版本和规范化路径双向绑定，正常终态核对后立即删除；宿主被强杀导致 `finally` 未执行时，下次可由 `sweep` 在核实 ownership 与 helper/agy PID 创建 identity 都已终止后安全清理。
 
 当前会话首次调用 agy 前运行 `<python-exe> "<skill-dir>/scripts/run_antigravity_review.py" sweep --older-than 86400`。它只扫描系统 TEMP 下 `dual-review-antigravity-*` state 目录，校验 owner token、协议版本、work dir 反向 marker 和进程 identity；处于 `spawning_child` 却没有原子 Job 保证的记录一律拒绝清理。`cleaned` 可记录，`refused` 必须报告，不能手工批量删除。`run` 正常失败只向 stderr 输出一个 JSON；若同时 cleanup 失败，该 JSON 的 `error_kind=cleanup_failed`，并包含 `primary_error_kind`、`state_dir`、`work_dir`，不得只解析或报告主错误。
 
@@ -175,20 +180,20 @@ helper 以独立后台进程运行 `claude -p`，启用 `--safe-mode`、`--permi
 调用要求：
 
 - base64 解码后的 prompt 不得包含敏感性预检排除的内容。命令、argv、builder 脚本和 state directory 中都不得出现完整 prompt 或 base64；若无法在不落盘的前提下完成传输，则不启动外部路线，按步骤 4 降级。
-- 外部 Claude 没有任何工具，不能自行读取工作区或生成 diff。Codex 主 agent 必须把固定后的 diff、目标文件，以及核实所必需的规则、跟踪源码、测试和配置内容整理成自包含 prompt 流；内容必须经过同一轮敏感性预检。不得通过恢复任何工具来省略这一步。helper 拒绝超过 500,000 UTF-8 bytes 的 prompt；超限时应删减无关上下文或拆成多组双路评审；每组的两路仍须使用相同范围，且最终必须合并各组结论，不得依赖模型静默截断。
+- 外部 Claude 没有任何工具，不能自行读取工作区或生成 diff。主 agent 必须把固定后的 diff、目标文件，以及核实所必需的规则、跟踪源码、测试和配置内容整理成自包含 prompt 流；内容必须经过同一轮敏感性预检。不得通过恢复任何工具来省略这一步。helper 拒绝超过 500,000 UTF-8 bytes 的 prompt；超限时应删减无关上下文或拆成多组双路评审；每组的两路仍须使用相同范围，且最终必须合并各组结论，不得依赖模型静默截断。
 - 默认超时为 1800 秒；确需缩短时可在 `start` 后追加 `--timeout <秒>`。只有使用非默认可执行文件时才传 `--claude-bin <路径>`，不得借此换用权限更宽松的包装器。Windows 的 `where.exe claude` 若先列出 `.cmd` 但同时存在原生 `.exe`，允许把该 `.exe` 的绝对路径传给 `--claude-bin`；找不到任何原生二进制时才停止。
-- Windows 上，helper 的私有目录由 Python `tempfile` 创建为受保护 DACL，Codex restricted-token sandbox 无法访问以宿主权限创建的目录；反过来先在沙箱内调用 `start`，又可能出现“目录已创建但无法写入 `owner.json`”的孤儿目录。因此本节的 `sweep`、`status`、`result`、`stop`、`cleanup` 和按下文要求运行的 `self-test`，必须从第一次调用起就按宿主审批机制使用只覆盖该 helper 命令的最小范围提权，所有参数保持不变，不要先在沙箱内试跑。
+- Windows 上，helper 的私有目录由 Python `tempfile` 创建为受保护 DACL，Codex restricted-token sandbox 无法访问以宿主权限创建的目录；反过来先在沙箱内调用 `start`，又可能出现“目录已创建但无法写入 `owner.json`”的孤儿目录。因此 Windows 下的 Codex 宿主对本节的 `sweep`、`status`、`result`、`stop`、`cleanup` 和按下文要求运行的 `self-test`，必须从第一次调用起就按宿主审批机制使用只覆盖该 helper 命令的最小范围提权，所有参数保持不变，不要先在沙箱内试跑。
 - 任一平台需要提权运行 `start` 时，宿主实际审批对象必须是本次一次性、固定路径的 `<python-exe> <builder.py>` 顶层命令；builder 必须建在被评审仓库之外的系统临时或会话 scratchpad 中，不得申请宽泛的 Python 前缀。该 builder 仍只能包含模板、已批准路径和固定 helper argv，只能对已批准路径执行只读读取或使用上文固定安全 argv 的 Git diff，并用 `finally` 保证无论成功失败都在同一轮删除。申请审批时必须同时说明 builder 的固定 argv 与已批准读取范围、它会派生在 sandbox 外运行的 detached worker/Claude 进程树，以及后续 `status`、`result`、`stop`、`cleanup` 仍需同样的最小提权；正常情况下 helper 在 `--timeout` 到达后开始终止进程树并需要额外时间收口，若终止或监督失败则可能继续作为 pending 遗留。restricted-token sandbox 不再是该外部路的额外安全边界；必须继续依赖 `--safe-mode`、`--tools ""`、私有工作目录和仅传入已批准快照来维持只读边界，不得改用更宽松的 Claude 权限模式。
 - 所有平台的“提权”都仅指在宿主审批机制下以同一用户帐户、相同系统临时目录根在 sandbox 外运行原命令，不得使用会切换用户或临时目录根的管理员提升或 `sudo`。`start` 前审批被拒时不得回到沙箱内试跑；无论审批是否通过都必须删除已写入的 builder，外部路视为未启动，按步骤 4 明确降级为单路评审并说明双路验证未完成。`start` 成功后若任一后续 helper 命令的审批被拒，不得退回沙箱重试或拼接通用杀进程命令；按 pending 上报，列出 `start` 已返回的 `state_dir` 与 `worker_pid`，`work_dir` 和 Claude PID 若无法获批读取则明确标为未知，并说明系统临时目录下可能遗留带 helper 前缀的工作目录与评审输出，后续仅按步骤 3 的进程终态核实与用户确认规则处置。
 - 当前会话首次启动 Claude helper 前，运行 `<python-exe> "<skill-dir>/scripts/run_claude_review.py" sweep --older-than 86400`。sweep 只扫描系统 TEMP 下本 helper 前缀的直属目录，并复用 cleanup 的 ownership 与进程终态门禁；缺失或非法 `created_at` 的目录会被拒绝，而不是被当成近期状态跳过。`cleaned` 可直接记录，`refused` 必须报告路径与原因，不得手动批量删除。
-- `start` 的成功与失败都输出 JSON。成功时读取并原样保存 `state_dir` 与 `worker_pid`，不自行推导或改写路径；早期校验失败时 `state_dir` 和 `worker_pid` 均为 `null`，按 `error_kind` 报告且无需 cleanup。helper 返回成功后，内部 Codex subagent 与外部 Claude 进程即并行执行。
-- `--safe-mode` 隔离自动加载的 skills、plugins、hooks 和 `CLAUDE.md`，避免递归触发；外部 Claude 又没有文件工具，因此 Codex 主 agent 必须把评审范围内适用且通过预检的 `AGENTS.md` / `CLAUDE.md` 相关规则内容放进自包含快照。
+- `start` 的成功与失败都输出 JSON。成功时读取并原样保存 `state_dir` 与 `worker_pid`，不自行推导或改写路径；早期校验失败时 `state_dir` 和 `worker_pid` 均为 `null`，按 `error_kind` 报告且无需 cleanup。helper 返回成功后，内部 subagent 与外部 Claude 进程即并行执行。
+- `--safe-mode` 隔离自动加载的 skills、plugins、hooks 和 `CLAUDE.md`，避免递归触发；外部 Claude 又没有文件工具，因此主 agent 必须把评审范围内适用且通过预检的 `AGENTS.md` / `CLAUDE.md` 相关规则内容放进自包含快照。
 - 外部 Claude 使用 `dontAsk` 权限模式并禁用全部工具，不进入 plan mode；system guard 和 review prompt 仍必须明确要求不创建计划、不调用 `ExitPlanMode`，直接输出评审结论。
-- Codex 路径不调用 Codex 插件，不给 Claude CLI 传 `--wait`，也不使用 Claude TUI 的近期日志代替完整 stdout。
+- 非 Claude Code 宿主使用 `claude-code` 入口时不调用 Codex 插件，不给 Claude CLI 传 `--wait`，也不使用 Claude TUI 的近期日志代替完整 stdout。
 - worker 启动后、读取 prompt 前先持久化 `bootstrapping` PID/identity；创建 Claude 前再写 `spawning_child`，创建后立即记录 PID/PGID，再建立 Job/watchdog。任何启动窗口缺少可核验 worker 记录时，cleanup 都必须保留 state directory 与独立工作目录。POSIX 下在读取 Claude identity 前就记录 PGID；active leader 只有 identity 与仅由该子进程继承的随机环境标记都匹配时才能触发组信号。无法核验进程组、identity 或 marker 时不得发送组信号，但 worker 仍须先安全终止自己持有且尚未回收的直属 Claude 子进程。Linux 会把 zombie 视为已退出并在组探测前回收直属 leader；只有 watchdog 监督路径在 zombie leader 的 identity 仍匹配且同组后代仍存活时，才允许不依赖已不可读的 marker 继续监督原进程组。leader 已被回收、identity 无法再验证时不得仅凭旧 PGID 发信号。watchdog 监督进程关闭超时但未确认退出时必须保留其 PID/identity，不能因引用丢失而放宽 cleanup。
 - 安装、升级或修改 helper 后运行 `<python-exe> "<skill-dir>/scripts/run_claude_review.py" self-test`。不得使用 `python -O` 或设置 `PYTHONOPTIMIZE`；helper 会拒绝关闭断言的运行方式。该命令不调用 Claude、不读取评审快照，只验证 base64/UTF-8、回执、规范化后的成对目录、startup grace，以及当前 POSIX 平台可用时带后代的进程组终止、leader 已回收后的 fail-closed 与 Linux zombie 识别。
-- 非 Windows 平台若 Codex 沙箱阻止启动独立后台进程或写入系统临时目录，在遵守上面“同一用户、同一临时目录根”的前提下，按宿主审批机制申请最小范围提权后原样重试；Windows 必须遵守上面的首次调用即最小提权规则。
-风险：Windows 上 helper 的 worker 只用 `CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS` 脱离父进程，没有 `CREATE_BREAKAWAY_FROM_JOB`。若 Antigravity 终端把命令放进 kill-on-close Job，`start` 返回后 worker 可能随终端会话结束而被终止。这条路径尚未在 Antigravity 上实测。首次依赖它之前，先在 Antigravity 宿主的实际终端里用无敏感内容的合成 prompt 走完一次 `start → status → result → cleanup`，确认 `start` 返回后 worker 仍在运行；未完成该冒烟时，按“实验性”在报告中注明。`start` 后首次 `status` 即为 `unknown`、`orphaned: true` 或 worker 已退出时，按步骤 3 第 2 项核实，无法确认时按 pending 上报，不重启。若确认该终端会在命令结束时关闭 Job，则该入口在 Windows 上视为不可用，按单路降级。
+- 非 Windows 平台若 Codex 沙箱阻止启动独立后台进程或写入系统临时目录，在遵守上面“同一用户、同一临时目录根”的前提下，按宿主审批机制申请最小范围提权后原样重试；Windows 下的 Codex 宿主必须遵守上面的首次调用即最小提权规则。
+风险：Windows 上 helper 的 worker 只用 `CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS` 脱离父进程，没有 `CREATE_BREAKAWAY_FROM_JOB`。若 Antigravity 或 Kiro 等宿主终端把命令放进 kill-on-close Job，`start` 返回后 worker 可能随终端会话结束而被终止。这两类宿主路径尚未实测。首次依赖它之前，先在对应宿主的实际终端里用无敏感内容的合成 prompt 走完一次 `start → status → result → cleanup`，确认 `start` 返回后 worker 仍在运行；未完成该冒烟时，按“实验性”在报告中注明。`start` 后首次 `status` 即为 `unknown`、`orphaned: true` 或 worker 已退出时，按步骤 3 第 2 项核实，无法确认时按 pending 上报，不重启。若确认该终端会在命令结束时关闭 Job，则该入口在 Windows 上视为不可用，按单路降级。
 
 ### codex-cli
 
@@ -362,9 +367,9 @@ Claude helper 到达 `failed` 后，仅当位于首位且有第二项时在 clea
 ## 步骤 4：处理失败
 
 - 只按“候选与回退规则”和各入口的限额判据决定是否启动第二项。报告实际入口、模型与推理档位（无法核实的只报请求值）、切换原因和验证缺口。除插件专用的完整单行判据外，禁止根据模型正文、通用 429 或主观推测切换。
-- Kiro 或 agy 失败时报告脱敏错误类型及退出码。kiro_pending 时保留目录、报告路径与进程未收口；kiro_missing 或不支持平台时提示 Codex 用户可自行配置 claude-code。检查安装、登录、模型列表、权限和 CLI 兼容性，不得取消模型固定或放宽权限。cleanup_failed 另报 primary_error_kind、state_dir 和 work_dir，可能残留临时快照。核实进程后使用 sweep，不能手动批量删除。
+- `kiro-cli` 或 `agy` 失败时报告脱敏错误类型及退出码。kiro_pending 时保留目录、报告路径与进程未收口；kiro_missing 或不支持平台时提示 Codex 用户可自行配置 claude-code；agy 缺失、不支持平台（如 macOS/Linux）或权限不符时提示对应宿主用户可自行配置其他可用入口（如 Kiro 用户可配置 `codex-cli` 或 `claude-code`）。检查安装、登录、模型列表、权限和 CLI 兼容性，不得取消模型固定或放宽权限。cleanup_failed 另报 primary_error_kind、state_dir 和 work_dir，可能残留临时快照。核实进程后使用 sweep，不能手动批量删除。
 - Codex 插件不可用时提示 `/codex:setup`。Codex CLI 失败时只报脱敏摘要，认证失败提示用平时环境执行 `codex login`。
-- **Codex 宿主与 Antigravity 宿主的 Claude 外部路失败**：先报告 `start` 的 `error_kind`、实际 stderr 或退出码。命令不存在时说明需安装 Claude Code；未认证时先核对当前 `claude --help` 和 `claude auth --help`，再提示其中实际存在的登录入口，不写死或猜测子命令；Python 运行时过旧、base64/UTF-8 输入无效、CLI 契约不兼容或只找到非原生 launcher 时报告支持边界并停止。`cli_contract` 还应报告 helper 附带的 Claude 版本，不能以文案漂移为由跳过 fail-closed 检查；输入无效时检查 builder 是否用 `subprocess.run(..., input=base64.b64encode(...))` 直接传入不含换行或空白的 bytes，不得改用 PowerShell 文本管道、宽松解码或绕过工具禁用检查。`start` 返回非空 `state_dir` 时，仍须按步骤 3 清理或报告 cleanup 被拒绝。
+- **非 Claude Code 宿主的 Claude 外部路失败**：先报告 `start` 的 `error_kind`、实际 stderr 或退出码。命令不存在时说明需安装 Claude Code；未认证时先核对当前 `claude --help` 和 `claude auth --help`，再提示其中实际存在的登录入口，不写死或猜测子命令；Python 运行时过旧、base64/UTF-8 输入无效、CLI 契约不兼容或只找到非原生 launcher 时报告支持边界并停止。`cli_contract` 还应报告 helper 附带的 Claude 版本，不能以文案漂移为由跳过 fail-closed 检查；输入无效时检查 builder 是否用 `subprocess.run(..., input=base64.b64encode(...))` 直接传入不含换行或空白的 bytes，不得改用 PowerShell 文本管道、宽松解码或绕过工具禁用检查。`start` 返回非空 `state_dir` 时，仍须按步骤 3 清理或报告 cleanup 被拒绝。
 - **单路非限额失败**：可以用另一路结果收场，但必须明确降级为单路评审，并说明失败原因和未覆盖风险。
 - **两路都失败**：不输出“通过”结论；报告两路错误和恢复方式。
 - **一路长期 pending**：向用户报告 pending 状态，并明确该路尚未完成验证。

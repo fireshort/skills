@@ -198,7 +198,7 @@ def validate_antigravity_permissions() -> None:
     if os.name != "nt":
         raise ReviewError(
             "unsupported_platform",
-            "Antigravity fallback currently requires Windows AppContainer lifecycle coverage",
+            "Antigravity external review currently requires Windows AppContainer lifecycle coverage",
         )
     settings_path = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
     if not settings_path.exists():

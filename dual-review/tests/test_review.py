@@ -31,6 +31,13 @@ class Configuration(unittest.TestCase):
         self.assertEqual(config.resolve("codex"), [
             {"provider": "kiro-cli", "model": "claude-opus-5.5", "effort": "high"},
             {"provider": "agy", "model": "gemini-4-neon-high"}])
+        self.assertEqual(config.resolve("kiro"), [
+            {"provider": "agy", "model": "gemini-4-neon-high"},
+            {"provider": "codex-cli"}])
+        self.assertEqual(config.resolve("kiro", "agy"), [
+            {"provider": "agy", "model": "gemini-4-neon-high"}])
+        self.assertEqual(config.resolve("kiro", "codex-cli"), [{"provider": "codex-cli"}])
+        self.assertEqual(config.resolve("kiro", "claude-code"), [{"provider": "claude-code"}])
         for host, expected in [("antigravity", ["codex-cli", "claude-code"]),
                                ("claude-code", ["codex-plugin", "agy"])]:
             self.assertEqual([e["provider"] for e in config.resolve(host)], expected)
@@ -52,9 +59,24 @@ class Configuration(unittest.TestCase):
         self.config.write_text(json.dumps({"codex": single}), encoding="utf8")
         self.assertEqual(config.resolve("codex"), single)
         self.assertEqual(frozen, route)
+        kiro_override = [
+            {"provider": "codex-cli", "model": "gpt-5.4", "effort": "high"},
+            {"provider": "claude-code"},
+        ]
+        self.config.write_text(json.dumps({"kiro": kiro_override}), encoding="utf8")
+        self.assertEqual(config.resolve("kiro"), kiro_override)
+        self.assertEqual(config.resolve("kiro", "codex-cli"), kiro_override[:1])
+        self.assertEqual(config.resolve("kiro", "agy"), [
+            {"provider": "agy", "model": "gemini-4-neon-high"}])
+        self.assertEqual(config.resolve("codex"), config.load_config(config.DEFAULTS)["codex"])
+        self.assertEqual(
+            config.resolve("kiro", override=json.dumps([{"provider": "claude-code"}])),
+            [{"provider": "claude-code"}],
+        )
 
     def test_invalid_personal_file_does_not_fall_back(self):
-        for raw in ['{', '[]', '{"codex":[],"codex":[{"provider":"claude-code"}]}', '{"bad":[]}']:
+        for raw in ['{', '[]', '{"codex":[],"codex":[{"provider":"claude-code"}]}', '{"bad":[]}',
+                    '{"kiro":[{"provider":"kiro-cli","model":"claude-opus-5.5","effort":"high"}]}']:
             self.config.write_text(raw, encoding="utf8")
             with self.assertRaises(ValueError):
                 config.resolve("codex")
@@ -62,9 +84,19 @@ class Configuration(unittest.TestCase):
     def test_forbidden_routes(self):
         for host, provider in [("codex","codex-cli"), ("codex","codex-plugin"),
                                ("antigravity","agy"), ("antigravity","codex-plugin"),
-                               ("claude-code","claude-code")]:
+                               ("claude-code","claude-code"),
+                               ("kiro","kiro-cli"), ("kiro","codex-plugin")]:
             with self.assertRaises(ValueError):
                 config.resolve(host, provider)
+        with self.assertRaises(ValueError):
+            config.validate_route("kiro", [{"provider": "kiro-cli", "model": "claude-opus-5.5", "effort": "high"}])
+        with self.assertRaises(ValueError):
+            config.validate_route("kiro", [{"provider": "agy", "model": "a"}, {"provider": "agy", "model": "b"}])
+        with self.assertRaises(ValueError):
+            config.validate_route("kiro", [{"provider": "agy", "model": "gemini-4-neon-high", "effort": "high"}])
+        with self.assertRaises(ValueError):
+            config.resolve("kiro", override=json.dumps([
+                {"provider": "kiro-cli", "model": "claude-opus-5.5", "effort": "high"}]))
         for route in [[], [{}], [{"provider": "cmd"}], [{"provider": "kiro-cli"}],
                       [{"provider": "agy", "model": "--trust-all-tools"}],
                       [{"provider": "agy", "model": "auto"}],
@@ -80,6 +112,34 @@ class Configuration(unittest.TestCase):
         for block in (Path(__file__).resolve().parents[1] / "SKILL.md").read_text(
                 encoding="utf8").split("```python\n")[1:]:
             compile(block.split("```")[0], "SKILL.md", "exec")
+
+    def test_cli_kiro_host(self):
+        out = io.StringIO()
+        with patch.object(sys, "argv", ["review_config.py", "--host", "kiro"]), contextlib.redirect_stdout(out):
+            self.assertEqual(config.main(), 0)
+        self.assertEqual(json.loads(out.getvalue()), [
+            {"provider": "agy", "model": "gemini-4-neon-high", "model_args": ["--model", "gemini-4-neon-high"]},
+            {"provider": "codex-cli", "model_args": []},
+        ])
+        out = io.StringIO()
+        with (patch.object(sys, "argv", ["review_config.py", "--host", "kiro", "--only", "agy"]),
+              contextlib.redirect_stdout(out)):
+            self.assertEqual(config.main(), 0)
+        self.assertEqual(json.loads(out.getvalue()), [
+            {"provider": "agy", "model": "gemini-4-neon-high", "model_args": ["--model", "gemini-4-neon-high"]},
+        ])
+        out = io.StringIO()
+        with (patch.object(sys, "argv", ["review_config.py", "--host", "kiro",
+                                         "--override-json", '[{"provider":"claude-code"}]']),
+              contextlib.redirect_stdout(out)):
+            self.assertEqual(config.main(), 0)
+        self.assertEqual(json.loads(out.getvalue()), [{"provider": "claude-code", "model_args": []}])
+        for bad_provider in ("kiro-cli", "codex-plugin"):
+            err = io.StringIO()
+            with (patch.object(sys, "argv", ["review_config.py", "--host", "kiro", "--only", bad_provider]),
+                  contextlib.redirect_stderr(err)):
+                self.assertEqual(config.main(), 2)
+            self.assertIn("forbidden", err.getvalue())
 
 
 def stream(events):
@@ -130,6 +190,9 @@ class Protocol(unittest.TestCase):
     def test_unsupported_platform(self):
         with patch.object(kiro.os, "name", "posix"), self.assertRaises(agy.ReviewError) as ex:
             kiro.require_platform()
+        self.assertEqual(ex.exception.error_kind, "unsupported_platform")
+        with patch.object(agy.os, "name", "posix"), self.assertRaises(agy.ReviewError) as ex:
+            agy.validate_antigravity_permissions()
         self.assertEqual(ex.exception.error_kind, "unsupported_platform")
 
     def test_agy_model_preflight_redacts_stderr(self):
@@ -236,6 +299,34 @@ class Protocol(unittest.TestCase):
             with self.assertRaises(agy.ReviewError) as ex:
                 agy.parse_antigravity_stream(stream(events), "test-model", Path.cwd(), code)
             self.assertEqual(ex.exception.error_kind == "quota_exceeded", expected)
+
+    def test_agy_cleanup_takes_precedence(self):
+        digest = hashlib.sha256(b"test").hexdigest()
+        args = SimpleNamespace(
+            expected_prompt_sha256=digest, timeout=3, antigravity_bin="agy", model="gemini-4-neon-high"
+        )
+        for exc_to_raise, expect_quota in [
+            (agy.ReviewError("quota_exceeded", "agy reported exhausted quota"), True),
+            (agy.ReviewError("cleanup_failed", "cleanup failed", {"primary_error_kind": "quota_exceeded"}), False),
+        ]:
+            err = io.StringIO()
+            with (patch.object(claude, "validate_runtime_security"),
+                  patch.object(agy, "validate_antigravity_permissions"),
+                  patch.object(agy, "read_prompt_base64", return_value=b"test"),
+                  patch.object(agy, "resolve_antigravity_binary", return_value=Path("agy.exe")),
+                  patch.object(agy, "validate_antigravity_contract"),
+                  patch.object(agy, "create_private_state", return_value=(Path("state"), Path("work"))),
+                  patch.object(agy, "execute_antigravity", side_effect=exc_to_raise),
+                  contextlib.redirect_stderr(err)):
+                self.assertEqual(agy.run_review(args), 1)
+            result = json.loads(err.getvalue())
+            if expect_quota:
+                self.assertEqual(result["error_kind"], "quota_exceeded")
+                self.assertTrue(result["quota_limited"])
+                self.assertEqual(result["prompt_sha256"], digest)
+            else:
+                self.assertEqual(result["error_kind"], "cleanup_failed")
+                self.assertNotIn("quota_limited", result)
 
     def test_mismatched_snapshot(self):
         with self.assertRaises(agy.ReviewError):

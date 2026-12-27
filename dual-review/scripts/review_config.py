@@ -9,7 +9,7 @@ import re
 import sys
 
 DEFAULTS = Path(__file__).resolve().parents[1] / "config.default.json"
-HOSTS = ("codex", "claude-code", "antigravity")
+HOSTS = ("codex", "claude-code", "antigravity", "kiro")
 PRODUCTS = {
     "codex-plugin": "codex", "codex-cli": "codex", "claude-code": "claude-code",
     "kiro-cli": "kiro", "agy": "antigravity",
