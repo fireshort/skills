@@ -85,7 +85,7 @@ mkdir -p ~/.claude/skills ~/.agents/skills
 ln -s ~/skills-public/dual-review ~/.claude/skills/dual-review
 ln -s ~/skills-public/dual-review ~/.agents/skills/dual-review
 
-# 仅 Kiro IDE 或 Kiro CLI < 3.7.1 需要（Kiro CLI 3.7.1+ 不要创建此目录；已有旧副本请删除或改为链接）
+# 仅 Kiro IDE 或 Kiro CLI < 3.7.1 需要（仅用 Kiro CLI 3.7.1+ 时无需创建 ~/.kiro/skills/dual-review；同时使用 Kiro IDE 时请用符号链接而非复制）
 mkdir -p ~/.kiro/skills
 ln -s ~/skills-public/dual-review ~/.kiro/skills/dual-review
 ```
@@ -101,7 +101,7 @@ cp -R dual-review/. ~/.claude/skills/dual-review/
 mkdir -p ~/.agents/skills/dual-review
 cp -R dual-review/. ~/.agents/skills/dual-review/
 
-# 仅 Kiro IDE 或 Kiro CLI < 3.7.1 需要（Kiro CLI 3.7.1+ 不要创建此目录；已有旧副本请删除或改为链接）
+# 仅 Kiro IDE 或 Kiro CLI < 3.7.1 需要（仅用 Kiro CLI 3.7.1+ 时无需复制创建 ~/.kiro/skills/dual-review；同时使用 Kiro IDE 时建议改用符号链接以免双份副本漂移）
 mkdir -p ~/.kiro/skills/dual-review
 cp -R dual-review/. ~/.kiro/skills/dual-review/
 ```
@@ -113,7 +113,7 @@ New-Item -ItemType Directory -Force -Path "$HOME/.claude/skills", "$HOME/.agents
 New-Item -ItemType Junction -Path "$HOME/.claude/skills/dual-review" -Target "$HOME/skills-public/dual-review"
 New-Item -ItemType Junction -Path "$HOME/.agents/skills/dual-review" -Target "$HOME/skills-public/dual-review"
 
-# 仅 Kiro IDE 或 Kiro CLI < 3.7.1 需要（Kiro CLI 3.7.1+ 不要创建此目录；已有旧副本请删除或改为联接）
+# 仅 Kiro IDE 或 Kiro CLI < 3.7.1 需要（仅用 Kiro CLI 3.7.1+ 时无需创建 ~/.kiro/skills/dual-review；同时使用 Kiro IDE 时请用目录联接而非复制）
 New-Item -ItemType Directory -Force -Path "$HOME/.kiro/skills"
 New-Item -ItemType Junction -Path "$HOME/.kiro/skills/dual-review" -Target "$HOME/skills-public/dual-review"
 ```

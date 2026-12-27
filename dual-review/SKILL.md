@@ -93,7 +93,7 @@ $dual-review
 
 ### 启动内部评审
 
-解析并固定候选后，按当前宿主只选一条内部路。内部启动后立即按 provider 启动外部路，不等内部完成。
+解析并固定候选后，按当前宿主规则选择内部路并与第一项外部路并行启动（除下文另有顺序规定外，内部启动后立即按 provider 启动外部路，不等内部完成；Kiro 有后台能力时与 Antigravity 无 subagent 时先在后台启动外部路；无后台能力时按宿主降级规则执行）。
 
 **Claude 内部评审**：使用 `general-purpose`；若系统列出的可用 agent 中有专职 reviewer，则优先使用。不要靠试错探测 agent 名。
 
@@ -101,7 +101,7 @@ $dual-review
 
 **Antigravity 内部评审**：用当前宿主的 `invoke_subagent` 在后台启动独立 reviewer，继承当前 workspace，传入完整评审范围，并在支持时将工具限定为只读。启动后立即进入外部路，无需等待内部结果。只有当前宿主无可用 subagent 时，才由当前 Antigravity agent 做内部评审。此时先后台启动外部路，在读取其结果前完成并记录内部意见。
 
-**Kiro 内部评审**：在具备后台终端（Kiro IDE 的 `control_bash_process` / `control_pwsh_process` 等）或 background job（Kiro CLI 3.9.0+ V3 会话）能力时，先在后台启动本轮外部路，再立即调用 `invoke_sub_agent`（IDE 与 CLI V3；CLI 2.x 为 `use_subagent`）启动独立内部 reviewer（无论 subagent 调用是否阻塞都能保证两路并行），传入完整评审目标与范围，要求只读、禁止调用 `dual-review` 或其他评审 agent；若当前会话已列出只读评审 custom agent，可优先使用，不要靠试错探测不存在的 agent 名。若无可用 subagent 但有后台能力，先在后台启动外部路，在读取外部结果前由当前 Kiro agent 完成并记录内部意见。若无后台能力（如 CLI < 3.9.0 或非 V3 引擎仅支持前台 shell），先由内部路（subagent，或在同时无 subagent 时由当前 Kiro agent）完成并记录内部意见，再仅当前台超时余量足以容纳外部耗时（`agy` 须不少于 `--timeout + 180` 秒，`codex-cli` 按 builder 的 `timeout` 估算；必要时缩短 helper `--timeout` 或 `codex-cli` builder 的 `timeout`）时前台运行外部路，否则按步骤 4 降级为单路评审。Kiro 默认 subagent 继承主 agent 写入工具，除非已收窄为只读 custom agent，否则适用核心规则中的评审前后 Git 核对。
+**Kiro 内部评审**：在具备后台终端（Kiro IDE 的 `control_bash_process` / `control_pwsh_process` 等）或 background job（Kiro CLI 3.9.0+ V3 会话）能力时，先在后台启动本轮外部路，再立即调用 `invoke_sub_agent`（IDE 与 CLI V3；CLI 2.x 为 `use_subagent`）启动独立内部 reviewer（无论 subagent 调用是否阻塞都能保证两路并行），传入完整评审目标与范围，要求只读、禁止调用 `dual-review` 或其他评审 agent；若当前会话已列出只读评审 custom agent，可优先使用，不要靠试错探测不存在的 agent 名。若无可用 subagent 但有后台能力，先在后台启动外部路，在读取外部结果前由当前 Kiro agent 完成并记录内部意见。若无后台能力（如 CLI < 3.9.0 或非 V3 引擎仅支持前台 shell）：本轮外部入口为 `claude-code` 时，因其 `start` 立即返回并由 detached worker 异步运行，仍应先 `start` 再执行内部路并按步骤 3 用前台短命令轮询 `status`；为同步外部 CLI（`agy`、`codex-cli`）时，先由内部路（subagent，或在同时无 subagent 时由当前 Kiro agent）完成并记录内部意见，再仅当前台超时余量足以容纳外部耗时（`agy` 须不少于 `--timeout + 180` 秒，`codex-cli` 按 builder 的 `timeout` 估算；必要时缩短 helper `--timeout` 或 `codex-cli` builder 的 `timeout`）时前台运行外部路，否则按步骤 4 降级为单路评审。Kiro 默认 subagent 继承主 agent 写入工具，除非已收窄为只读 custom agent，否则适用核心规则中的评审前后 Git 核对。
 
 ### codex-plugin（仅 Claude Code）
 
@@ -125,7 +125,7 @@ $dual-review
 
 ### 快照入口通用要求
 
-外部快照须包含通过预检的适用项目规则（包括 `AGENTS.md`、`CLAUDE.md`），不加入用户全局规则。按 UTF-8 计算包装前 prompt 的小写 SHA-256。首个快照 builder 对即将发送的字节自算 `expected`。发生限额时，宿主保存第一项返回的 `prompt_sha256`（Claude 取自 classify-failure 的 stdout，codex-cli 取自 stdout，Kiro 和 agy 取自 stderr 的失败 JSON）。第二个快照 builder 只能以记录值为 `expected`，独立计算当前哈希进行比较，缺失、格式错误或不同均停止。若第一项为插件，则首个快照在第二项生成，按范围指纹核对。
+外部快照须包含通过预检的适用项目规则（包括 `AGENTS.md`、`CLAUDE.md`），不加入用户全局规则。按 UTF-8 计算包装前 prompt 的小写 SHA-256。首个快照 builder 对即将发送的字节自算 `expected`。发生限额时，宿主保存第一项返回的 `prompt_sha256`（Claude 取自 classify-failure 的 stdout，`codex-cli` 取自 stdout，`kiro-cli` 和 `agy` 取自 stderr 的失败 JSON）。第二个快照 builder 只能以记录值为 `expected`，独立计算当前哈希进行比较，缺失、格式错误或不同均停止。若第一项为插件，则首个快照在第二项生成，按范围指纹核对。
 
 使用临时 builder 脚本从已批准路径读取材料、在内存中构造 prompt。工作区与暂存区 diff 必须由 builder 通过 `subprocess.run([...], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)` 直接捕获在内存中；Git argv 必须使用 `git --no-pager -c core.fsmonitor= -c core.pager=cat -c diff.external= diff --no-ext-diff --no-textconv ...` 这一固定安全前缀，禁止触发仓库可配置的 pager、fsmonitor、external diff 或 textconv。已批准的未跟踪文件用 `Path.read_bytes()` 读取并严格按 UTF-8 解码。
 所有快照只用一次性 Python builder，源码、diff、完整 prompt 及 base64 不进入 argv、调用方日志或临时文件。builder 只写模板、固定 argv 与批准路径，在仓库外系统 TEMP 创建，finally 删除。每份快照上限 500,000 UTF-8 bytes，超限先删减无关上下文或分组做同范围双路评审。codex-cli 见下方专用 stdin 约定，其他三个 helper 均按下列代码调用，`entry` 为冻结的当前项，`expected` 为上述哈希。
@@ -153,13 +153,13 @@ sys.exit(result.returncode)
 
 Claude Code 宿主中，所有同步外部 CLI 默认超时 1800 秒，超过 Claude Code Bash 工具前台的最长超时。builder 必须用 Bash 的 `run_in_background: true` 启动，再按 10–30 秒间隔用 BashOutput 或等价工具读取输出，不得用前台 Bash 等待。helper 入口（`agy`、`kiro-cli`）的 builder 必须以二进制方式把 helper 的完整 stdout、stderr 原样转发并以 helper 的退出码退出；`codex-cli` 入口的 builder 必须遵守 `### codex-cli` 约定，只在内存中检查原始 stderr（不得原样转发含回显快照的 stderr），仅向外输出校验后的正文（或限额 JSON、脱敏摘要及 `model:`/`reasoning effort:` 两行）并保留非零退出码。宿主保存后台任务 ID，按 UTF-8 回收输出流和退出码。
 
-Kiro 宿主中，同步外部 CLI（默认超时 1800 秒）同样遵循上述分工：helper 入口（`agy`）的 builder 以二进制方式原样转发完整 stdout、stderr 与原始退出码，不能吞掉非零退出；`codex-cli` 入口的 builder 只在内存中检查 `codex` 原始 stderr，严禁原样转发，仅向外输出经回执校验的正文（或限额 JSON、脱敏错误摘要及 `model:`/`reasoning effort:` 两行）并保留非零退出码。在 Kiro IDE 使用后台终端工具按 10–30 秒间隔读取输出，在 Kiro CLI 3.9.0+ V3 借助 background job 回收；走前台降级时同样按 UTF-8 分别回收输出流与退出码。若当前 Kiro 终端或后台工具合并了 stdout/stderr、无法保证 UTF-8 完整输出或无法可靠取得真实退出码，则不得从混合文本中猜测限额 JSON 或触发回退，一律按非限额失败降级；首次在 Kiro IDE/CLI 依赖外部路前，可用合成探针（向 stdout、stderr 分别输出不同标记并以退出码 3 退出）核实三者能否独立取回。
+Kiro 宿主中，同步外部 CLI（默认超时 1800 秒）同样遵循上述分工：helper 入口（`agy`）的 builder 以二进制方式原样转发完整 stdout、stderr 与原始退出码，不能吞掉非零退出；`codex-cli` 入口的 builder 只在内存中检查 `codex` 原始 stderr，严禁原样转发，仅向外输出经回执校验的正文（或限额 JSON、脱敏错误摘要及 `model:`/`reasoning effort:` 两行）并保留非零退出码。在 Kiro IDE 使用后台终端工具按 10–30 秒间隔读取输出，在 Kiro CLI 3.9.0+ V3 借助 background job 回收；走前台降级时同样按 UTF-8 分别回收输出流与退出码。若当前 Kiro 终端或后台工具合并了 stdout/stderr、无法保证 UTF-8 完整输出或无法可靠取得真实退出码，则不得从混合文本中猜测限额 JSON 或触发回退，一律按非限额失败降级；首次在 Kiro IDE/CLI 依赖外部路回退前，必须用合成探针（向 stdout、stderr 分别输出不同标记并以退出码 3 退出）核实三者能独立取回，未经核实前，任何输出中的限额 JSON 一律不作为回退依据（按非限额失败处理）。
 
 ### kiro-cli（仅 Windows）
 
 使用 `run_kiro_review.py`，首次调用前执行 `sweep --older-than 86400`，与 agy 共用成对所有权协议和临时目录前缀。核实原生 kiro-cli，Windows 也检查 `%LOCALAPPDATA%/Kiro-Cli/kiro-cli.exe`。helper 在独立工作区运行 V2，重定向 KIRO_HOME、KIRO_CLI_HOME，先检查 CLI 参数、私有设置与模型列表。随机 agent 关闭工具、资源、hooks 和 MCP 继承，额外传 `--trust-tools=`。只提交批准快照，禁止信任工作区或恢复会话。正常收口删除含会话的临时目录，强杀后可能残留，按 sweep 结果报告。
 
-额度失败也须核实私有会话、工作区、agent、模型和档位。只采信通过事件顺序、档位、终态、回执及会话模型检查的 stdout。拒绝工具事件、混合会话和截断。Kiro helper 为同步进程，以宿主后台任务等待并回收，退出码 0 后再检查分级和 gate。非零时只读 stderr 的单个 JSON，仅当位于第一候选、存在第二候选且清理成功，同时满足退出码 1、`error_kind=quota_exceeded`、`quota_limited=true` 且 `prompt_sha256` 与记录一致时才尝试第二候选一次。Kiro 仅匹配 V2 prompt 阶段 runError 的完整限额消息，真实限额格式尚未实测。安装或升级后先用合成样例冒烟。
+额度失败也须核实私有会话、工作区、agent、模型和档位。只采信通过事件顺序、档位、终态、回执及会话模型检查的 stdout。拒绝工具事件、混合会话和截断。`kiro-cli` helper 为同步进程，以宿主后台任务等待并回收，退出码 0 后再检查分级和 gate。非零时只读 stderr 的单个 JSON，仅当位于第一候选、存在第二候选且清理成功，同时满足退出码 1、`error_kind=quota_exceeded`、`quota_limited=true` 且 `prompt_sha256` 与记录一致时才尝试第二候选一次。`kiro-cli` 仅匹配 V2 prompt 阶段 runError 的完整限额消息，真实限额格式尚未实测。安装或升级后先用合成样例冒烟。
 
 ### agy（仅 Windows）
 
@@ -350,7 +350,7 @@ Claude helper 到达 `failed` 后，仅当位于首位且有第二项时在 clea
 
 ### 其他入口
 
-分别等待内部 reviewer 和最终外部候选。插件取 Agent 直接返回或后台任务完整输出。codex-cli 必须退出码 0、stdout 严格 UTF-8 且首尾回执正确。agy 只取已校验的结构化结果，Kiro 只取 helper 校验后正文。非预期的文件变化立即报告并判该路失败。
+分别等待内部 reviewer 和最终外部候选。插件取 Agent 直接返回或后台任务完整输出。`codex-cli` 必须退出码 0、stdout 严格 UTF-8 且首尾回执正确。`agy` 只取已校验的结构化结果，`kiro-cli` 只取 helper 校验后正文。非预期的文件变化立即报告并判该路失败。
 
 ### 通用汇总规则
 

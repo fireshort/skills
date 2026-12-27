@@ -305,28 +305,51 @@ class Protocol(unittest.TestCase):
         args = SimpleNamespace(
             expected_prompt_sha256=digest, timeout=3, antigravity_bin="agy", model="gemini-4-neon-high"
         )
-        for exc_to_raise, expect_quota in [
-            (agy.ReviewError("quota_exceeded", "agy reported exhausted quota"), True),
-            (agy.ReviewError("cleanup_failed", "cleanup failed", {"primary_error_kind": "quota_exceeded"}), False),
-        ]:
-            err = io.StringIO()
-            with (patch.object(claude, "validate_runtime_security"),
-                  patch.object(agy, "validate_antigravity_permissions"),
-                  patch.object(agy, "read_prompt_base64", return_value=b"test"),
-                  patch.object(agy, "resolve_antigravity_binary", return_value=Path("agy.exe")),
-                  patch.object(agy, "validate_antigravity_contract"),
-                  patch.object(agy, "create_private_state", return_value=(Path("state"), Path("work"))),
-                  patch.object(agy, "execute_antigravity", side_effect=exc_to_raise),
-                  contextlib.redirect_stderr(err)):
-                self.assertEqual(agy.run_review(args), 1)
-            result = json.loads(err.getvalue())
-            if expect_quota:
-                self.assertEqual(result["error_kind"], "quota_exceeded")
-                self.assertTrue(result["quota_limited"])
-                self.assertEqual(result["prompt_sha256"], digest)
-            else:
-                self.assertEqual(result["error_kind"], "cleanup_failed")
-                self.assertNotIn("quota_limited", result)
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir, work_dir = Path(tmp) / "state", Path(tmp) / "work"
+            state_dir.mkdir()
+            work_dir.mkdir()
+            init = {"event": "init", "init": {"cwd": str(work_dir.resolve()), "model": "gemini-4-neon-high",
+                    "permission_mode": "strict", "json_schema": agy.REVIEW_SCHEMA}}
+            end = {"event": "result", "result": {"status": "ERROR", "error": "QUOTA_EXCEEDED"}}
+            payload = stream([init, end])
+
+            class FakeProc:
+                pid = 4321
+                returncode = 1
+
+                def communicate(self, input=None, timeout=None):
+                    return payload, b""
+
+                def poll(self):
+                    return 1
+
+            for cleanup_error in [None, OSError("busy")]:
+                err = io.StringIO()
+                with (patch.object(claude, "validate_runtime_security"),
+                      patch.object(agy, "validate_antigravity_permissions"),
+                      patch.object(agy, "read_prompt_base64", return_value=b"test"),
+                      patch.object(agy, "resolve_antigravity_binary", return_value=Path("agy.exe")),
+                      patch.object(agy, "validate_antigravity_contract"),
+                      patch.object(agy, "create_private_state", return_value=(state_dir, work_dir)),
+                      patch.object(claude, "create_kill_on_close_job", return_value=None),
+                      patch.object(agy, "update_owner"),
+                      patch.object(claude, "process_identity", return_value="windows:123"),
+                      patch.object(agy.subprocess, "Popen", return_value=FakeProc()),
+                      patch.object(agy, "remove_private_state", side_effect=cleanup_error),
+                      contextlib.redirect_stderr(err)):
+                    self.assertEqual(agy.run_review(args), 1)
+                result = json.loads(err.getvalue())
+                if cleanup_error:
+                    self.assertEqual(result["error_kind"], "cleanup_failed")
+                    self.assertEqual(result["primary_error_kind"], "quota_exceeded")
+                    self.assertNotIn("quota_limited", result)
+                    self.assertEqual(result["state_dir"], str(state_dir))
+                    self.assertEqual(result["work_dir"], str(work_dir))
+                else:
+                    self.assertEqual(result["error_kind"], "quota_exceeded")
+                    self.assertTrue(result["quota_limited"])
+                    self.assertEqual(result["prompt_sha256"], digest)
 
     def test_mismatched_snapshot(self):
         with self.assertRaises(agy.ReviewError):
